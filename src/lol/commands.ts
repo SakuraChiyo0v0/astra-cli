@@ -39,12 +39,21 @@ function kda(k: number, d: number, a: number): string {
  * 只判 string 会让 PG 下的日期全变 null（踩过一次）。
  */
 function fmtDate(value: unknown): string | null {
-  if (value instanceof Date) return value.toISOString().slice(0, 16).replace('T', ' ')
-  if (typeof value === 'string' && value.length >= 16) {
+  let d: Date | null = null
+  if (value instanceof Date) d = value
+  else if (typeof value === 'string' && value.length >= 16) {
     const parsed = new Date(value)
-    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 16).replace('T', ' ')
+    if (!Number.isNaN(parsed.getTime())) d = parsed
   }
-  return null
+  if (!d) return null
+  // 一律输出北京时间并显式带 +08：以前直接 toISOString()，出来是 UTC，
+  // 被当成当地时间读过好几次（「昨天打的」其实是今天凌晨）。时区写进字符串，就不会再误读。
+  const s = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(d)
+  return `${s} +08`
 }
 
 function minutes(sec: number | null | undefined): number {
@@ -164,8 +173,15 @@ export const lolCommands: Command[] = [
           ...(ctx.values.win === true ? { onlyWin: true } : {}),
           ...(ctx.values.loss === true ? { onlyLoss: true } : {}),
         })
+        const newest = rows.length ? fmtDate(rows[0].game_creation) : null
         const data = {
             count: rows.length,
+            // 库内最新一局的时间：调用方据此判断「有没有更新的局没同步」，
+            // 别拿库里只有 N 局就当成「他只打了 N 局」。
+            latest: newest,
+            synced_hint: newest
+              ? `库内最新到 ${newest}；之后的局要 astra lol sync 才会进来`
+              : '库内还没有对局',
             matches: rows.map((r) => ({
               gameId: Number(r.game_id),
               date: fmtDate(r.game_creation),
