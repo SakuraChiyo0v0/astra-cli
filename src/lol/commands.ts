@@ -173,7 +173,7 @@ export const lolCommands: Command[] = [
           ...(ctx.values.win === true ? { onlyWin: true } : {}),
           ...(ctx.values.loss === true ? { onlyLoss: true } : {}),
         })
-        const newest = rows.length ? fmtDate(rows[0].game_creation) : null
+        const newest = rows.length ? fmtDate(rows[0]?.game_creation) : null
         const data = {
             count: rows.length,
             // 库内最新一局的时间：调用方据此判断「有没有更新的局没同步」，
