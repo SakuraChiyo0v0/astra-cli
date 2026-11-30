@@ -1,3 +1,11 @@
+## 0.63.1
+
+`astra x doctor` 增加 `account` 检查：登录态有效不等于账号可用。
+
+- 被封禁的账号，cookie 仍然能通过 `twitter status`，于是 doctor 报 healthy、`x status` 报 authenticated，
+  而 `x feed` / `x search` / `x bookmarks` 一律返回空数组——调用方会把「账号被封」当成「没有内容」。
+- 现在 doctor 会抓一次账号页，命中 suspended 就判 FAIL，并在 detail 里写明「cookie 有效但列表会全空」。
+
 ## 0.63.0
 
 新增 `astra douyin lists` / `astra douyin sync`：把「喜欢/收藏」列表的抓取与入库收进 CLI。

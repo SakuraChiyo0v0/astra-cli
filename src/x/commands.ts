@@ -469,15 +469,32 @@ const doctor: Command = {
     })
 
     if (cred) {
+      let screenName: string | null = null
       try {
         const st = twitter(['status', '--json'], cred) as { authenticated?: boolean; user?: { screenName?: string } } | null
+        screenName = st?.user?.screenName ?? null
         checks.push({
           name: 'session',
           ok: Boolean(st?.authenticated),
-          detail: st?.authenticated ? `已登录 @${st.user?.screenName ?? '?'}` : 'cookie 已失效',
+          detail: st?.authenticated ? `已登录 @${screenName ?? '?'}` : 'cookie 已失效',
         })
       } catch (err) {
         checks.push({ name: 'session', ok: false, detail: err instanceof Error ? err.message : String(err) })
+      }
+      // 登录态 ≠ 账号可用：被封的号 cookie 照样「有效」，但时间线/搜索/书签一律返回空。
+      // 只查 cookie 会把「账号被封」报成 healthy，然后调用方把空数组当成「没有内容」。
+      if (screenName) {
+        const page = spawnSync('curl', ['-s', '--max-time', '20', '-x', proxyUrl(), '-A', 'Mozilla/5.0',
+          `https://x.com/${screenName}`], { encoding: 'utf8' })
+        const html = page.stdout ?? ''
+        const suspended = /account suspended|suspended/i.test(html)
+        checks.push({
+          name: 'account',
+          ok: !suspended,
+          detail: suspended
+            ? `@${screenName} 账号页显示 suspended：cookie 仍然有效，但 feed/search/bookmarks 会全空`
+            : `@${screenName} 正常`,
+        })
       }
     }
 
