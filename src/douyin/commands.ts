@@ -14,6 +14,8 @@ import { clearSession, loadSession, parseCookieInput, saveSession, sessionPath }
 import { normalizeAweme, pickGear, summarizeGears, type DouyinItem, type Quality } from './model.ts'
 import { downloadItem } from './download.ts'
 import { douyinRoot } from './paths.ts'
+import { listStatus, openDouyinDb, searchList } from './db.ts'
+import { syncList } from './lists.ts'
 
 const QUALITIES: Quality[] = ['best', '1080p', '720p', '540p', 'small']
 
@@ -421,6 +423,153 @@ const logout: Command = {
   },
 }
 
+
+function listNameOf(value: unknown): 'like' | 'collect' | 'all' {
+  if (value === undefined) return 'all'
+  if (value === 'like' || value === 'collect' || value === 'all') return value
+  throw invalidInput('--list 只能是 like / collect / all')
+}
+
+const listsCmd: Command = {
+  name: 'douyin lists',
+  summary: '看已落库的「喜欢/收藏」：条数、最新一条、上次同步时间；给关键词就在库里搜',
+  usage: 'astra douyin lists [--list like|collect|all] [--keyword <词>] [--limit 20]',
+  notes: [
+    '**先看 `syncedAt` / `ageHours` 再决定要不要 `douyin sync`**：快照过期时不要回答「你的收藏里没有 X」',
+    '`active` 是「最后一次同步时还在列表里」；`total` 含已消失的（保留历史，不删）',
+    '带 --keyword 时返回 `items`（标题/作者模糊匹配），不联网',
+    '数据在 PG 的 `crawl.douyin_aweme` + `crawl.douyin_list_item`；只有登录过并跑过 sync 才有内容',
+  ],
+  options: {
+    list: { type: 'string', description: '只统计/只搜哪个列表：like / collect / all（默认 all）' },
+    keyword: { type: 'string', description: '在标题与作者里搜关键词（不联网）' },
+    limit: { type: 'string', description: '搜关键词时最多返回几条，1..100，默认 20' },
+  },
+  minArgs: 0,
+  maxArgs: 0,
+  async run({ values }) {
+    const which = listNameOf(values.list)
+    const db = await openDouyinDb()
+    try {
+      const all = await listStatus(db)
+      const statuses = which === 'all' ? all : all.filter((s) => s.list === which)
+      const keyword = typeof values.keyword === 'string' ? values.keyword.trim() : ''
+      const limit = limitOf(values.limit, 20, 100)
+      const items = keyword === '' ? [] : await searchList(db, keyword, limit, which === 'all' ? undefined : which)
+
+      const data: Record<string, unknown> = {
+        lists: statuses.map((s) => ({
+          list: s.list,
+          total: s.total,
+          active: s.active,
+          newest: s.newest,
+          syncedAt: s.syncedAt,
+          ageHours: s.ageHours,
+        })),
+      }
+      if (keyword !== '') {
+        data.keyword = keyword
+        data.matched = items.length
+        data.items = items.map((i) => ({
+          list: i.list,
+          rank: i.rank,
+          active: i.active,
+          id: i.awemeId,
+          kind: i.kind,
+          title: i.title,
+          author: i.author,
+          createTime: i.createTime,
+          likes: i.likes,
+        }))
+      }
+
+      const rows: (string | number | null)[][] = statuses.map((s) => [
+        s.list,
+        s.total,
+        s.active,
+        s.newest === null ? '-' : s.newest.slice(0, 16).replace('T', ' '),
+        s.syncedAt === null ? '从没同步' : s.syncedAt.slice(0, 16).replace('T', ' '),
+        s.ageHours === null ? '-' : `${s.ageHours}h 前`,
+      ])
+      return {
+        ...okResult(data),
+        table: {
+          headers: ['列表', '总数', '在列', '最新发布', '上次同步', '新鲜度'],
+          rows: keyword === '' ? rows : rows.concat(items.map((i) => [i.list, i.rank ?? '-', i.active ? 'active' : 'gone', i.title.slice(0, 40), i.author.slice(0, 12), i.awemeId])),
+        },
+      }
+    } finally {
+      await db.conn.close()
+    }
+  },
+}
+
+const syncCmd: Command = {
+  name: 'douyin sync',
+  summary: '把「喜欢/收藏」整份列表抓全并写进 PG（幂等：重跑不写重，消失的标 inactive）',
+  usage: 'astra douyin sync [--list like|collect|all] [--page-size 18] [--max-pages 300] [--sleep 1.2]',
+  notes: [
+    '需要登录（`astra douyin login`）；一条 1400 条左右的列表约 2 分钟（每页间隔 1.2s + 抖动）',
+    '逐页写库：中途断了重跑就接着补，已写的不会重下、也不会回滚',
+    '结束时把本轮没见到的条目标 `active=false`（不删，`douyin lists` 里仍能看到历史）',
+    '`done=false` 表示撞到 `--max-pages` 或游标不再前进，列表没抓完',
+    '只同步元数据，不下载视频；要下载用 `douyin likes/collects --download`',
+  ],
+  options: {
+    list: { type: 'string', description: 'like / collect / all（默认 all）' },
+    'page-size': { type: 'string', description: '每页条数 1..20，默认 18' },
+    'max-pages': { type: 'string', description: '最多翻多少页，默认 300（防死循环）' },
+    sleep: { type: 'string', description: '每页之间的间隔秒数，默认 1.2，0 表示不停' },
+  },
+  minArgs: 0,
+  maxArgs: 0,
+  async run({ values, signal }) {
+    const which = listNameOf(values.list)
+    const pageSize = limitOf(values['page-size'], 18, 20)
+    const maxPages = limitOf(values['max-pages'], 300, 2000)
+    const sleepRaw = values.sleep === undefined ? 1.2 : Number(values.sleep)
+    if (!Number.isFinite(sleepRaw) || sleepRaw < 0 || sleepRaw > 30) throw invalidInput('--sleep 只能是 0..30 的秒数')
+    const session = loadSession()
+    if (!session) {
+      throw new AstraError('DOUYIN_NOT_LOGGED_IN', '还没登录', {
+        exitCode: 3,
+        hint: '`astra douyin login < cookie.txt`（浏览器里 Copy as cURL 的整段）',
+      })
+    }
+    const db = await openDouyinDb()
+    const targets: ('like' | 'collect')[] = which === 'all' ? ['like', 'collect'] : [which]
+    try {
+      const summaries = []
+      for (const name of targets) {
+        const fetcher = name === 'like' ? fetchFavorites : fetchCollected
+        summaries.push(
+          await syncList(db, {
+            list: name,
+            pageSize,
+            maxPages,
+            sleepMs: Math.round(sleepRaw * 1000),
+            signal,
+            fetchPage: (cursor, count) => fetcher(cursor, count, { cookie: session.cookie, signal }),
+            onProgress: ({ page, fetched }) => {
+              process.stderr.write(`[douyin sync] ${name} 第 ${page} 页，累计 ${fetched} 条\n`)
+            },
+          }),
+        )
+      }
+      const warnings = summaries.filter((s) => !s.done).map((s) => `${s.list} 没抓完（done=false），可重跑 sync 继续`)
+      return {
+        ...okResult({ lists: summaries }, warnings),
+        table: {
+          headers: ['列表', '总条数', '页数', '新增', '更新', '标失效', '抓全'],
+          rows: summaries.map((s) => [s.list, s.fetched, s.pages, s.inserted, s.updated, s.deactivated, s.done ? '是' : '否']),
+        },
+      }
+    } finally {
+      await db.conn.close()
+    }
+  },
+}
+
 const doctor: Command = {
   name: 'douyin doctor',
   summary: '自检：ttwid、签名、热榜、登录态、目录写权限',
@@ -488,4 +637,4 @@ const doctor: Command = {
   },
 }
 
-export const douyinCommands: Command[] = [get, info, hot, related, comments, likes, collects, favAlias, login, whoami, logout, doctor]
+export const douyinCommands: Command[] = [get, info, hot, related, comments, likes, collects, favAlias, login, whoami, logout, doctor, listsCmd, syncCmd, ]

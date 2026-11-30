@@ -1,3 +1,13 @@
+## 0.63.0
+
+新增 `astra douyin lists` / `astra douyin sync`：把「喜欢/收藏」列表的抓取与入库收进 CLI。
+
+- 以前是 skill 里两条 python 脚本（crawl 写 jsonl → ingest 拼 SQL 走 `db exec`），谁都记不住先后顺序，
+  而且查之前要先看 jsonl 的 mtime 判断新鲜度。现在是 `sync` 一条命令抓全并 upsert，`lists` 直接查库给条数/最新一条/上次同步时间。
+- 写库是幂等的：作品按 `aweme_id`、关系按 `(list, aweme_id)` upsert，重复跑不写重；
+  本轮没见到的标 `active=false` 而不是删除，保留历史。
+- 逐页落库而不是整轮结束才写：中途失败重跑能接着补，不会白跑 1400 条。
+
 ## 0.62.0
 
 新增 `astra hupu player <名字>`：按选手看一场比赛各局评分，并给出整场汇总。

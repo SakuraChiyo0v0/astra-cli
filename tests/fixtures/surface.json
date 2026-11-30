@@ -2783,6 +2783,40 @@
       ]
     },
     {
+      "command": "douyin lists",
+      "summary": "看已落库的「喜欢/收藏」：条数、最新一条、上次同步时间；给关键词就在库里搜",
+      "usage": "astra douyin lists [--list like|collect|all] [--keyword <词>] [--limit 20]",
+      "options": {
+        "--list <value>": "只统计/只搜哪个列表：like / collect / all（默认 all）",
+        "--keyword <value>": "在标题与作者里搜关键词（不联网）",
+        "--limit <value>": "搜关键词时最多返回几条，1..100，默认 20"
+      },
+      "notes": [
+        "**先看 `syncedAt` / `ageHours` 再决定要不要 `douyin sync`**：快照过期时不要回答「你的收藏里没有 X」",
+        "`active` 是「最后一次同步时还在列表里」；`total` 含已消失的（保留历史，不删）",
+        "带 --keyword 时返回 `items`（标题/作者模糊匹配），不联网",
+        "数据在 PG 的 `crawl.douyin_aweme` + `crawl.douyin_list_item`；只有登录过并跑过 sync 才有内容"
+      ]
+    },
+    {
+      "command": "douyin sync",
+      "summary": "把「喜欢/收藏」整份列表抓全并写进 PG（幂等：重跑不写重，消失的标 inactive）",
+      "usage": "astra douyin sync [--list like|collect|all] [--page-size 18] [--max-pages 300] [--sleep 1.2]",
+      "options": {
+        "--list <value>": "like / collect / all（默认 all）",
+        "--page-size <value>": "每页条数 1..20，默认 18",
+        "--max-pages <value>": "最多翻多少页，默认 300（防死循环）",
+        "--sleep <value>": "每页之间的间隔秒数，默认 1.2，0 表示不停"
+      },
+      "notes": [
+        "需要登录（`astra douyin login`）；一条 1400 条左右的列表约 2 分钟（每页间隔 1.2s + 抖动）",
+        "逐页写库：中途断了重跑就接着补，已写的不会重下、也不会回滚",
+        "结束时把本轮没见到的条目标 `active=false`（不删，`douyin lists` 里仍能看到历史）",
+        "`done=false` 表示撞到 `--max-pages` 或游标不再前进，列表没抓完",
+        "只同步元数据，不下载视频；要下载用 `douyin likes/collects --download`"
+      ]
+    },
+    {
       "command": "lol save",
       "summary": "按 gameId 把指定对局抓进库（客户端在线时从 SGP 补）",
       "usage": "astra lol save <gameId> [更多 gameId]",
