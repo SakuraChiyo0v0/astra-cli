@@ -12,7 +12,7 @@ import { AstraError } from '../core/errors.ts'
 import { analyzePcm, ANALYSIS_VERSION, type AudioFeatures } from './dsp.ts'
 import type { LibraryTrack } from './library.ts'
 
-const SAMPLE_RATE = 22050
+const SAMPLE_RATE = 11025
 
 function tableName(dialectName: string): string {
   return dialectName === 'postgres' ? 'music.audio_feature' : 'music_audio_feature'
@@ -45,7 +45,8 @@ export async function openFeatureDb(): Promise<{ conn: Conn; dialectName: string
 /** 解码成单声道 float32；失败抛带 hint 的错误（多半是文件不在或格式不认识）。 */
 export function decodePcm(filePath: string, timeoutMs = 120_000): Promise<Float32Array> {
   return new Promise((resolve, reject) => {
-    const child = spawn('ffmpeg', ['-v', 'error', '-i', filePath, '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 'f32le', '-'], {
+    const child = spawn('ffmpeg', // 只解前 120 秒：BPM/能量/明亮度在这一段就稳定，省掉长曲的尾部解码
+    ['-v', 'error', '-t', '120', '-i', filePath, '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 'f32le', '-'], {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const chunks: Buffer[] = []
