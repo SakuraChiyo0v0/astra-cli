@@ -1,3 +1,10 @@
+## 0.65.0
+
+- 新增 `music comments <ref> [--hot] [--limit] [--offset]`：读网易云歌曲评论（只读）
+  - `GET /api/v1/resource/comments/R_SO_4_<id>` 实测可用（`/api/v2/...` 回 404）
+  - 默认最新评论（时间倒序），`--hot` 看热评；带 `total`/`returned`/`truncated` 口径
+  - 每条给赞数、用户、时间、正文；楼中楼条数在 `replyCount`
+
 ## 0.64.0
 
 - 新增 `music playlist create|add|remove|rename|delete`：网易云歌单写操作

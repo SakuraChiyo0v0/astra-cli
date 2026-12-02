@@ -23,6 +23,7 @@ import {
   recentRuns, removeSubscription, runSubscription, setSubscription, type SubscribeKind,
 } from './subscribe.ts'
 import { createPlaylist, manipulateTracks, renamePlaylist, prepareDelete, confirmDelete, parseTrackIds } from './playlist-edit.ts'
+import { fetchComments } from './comments.ts'
 import { jobItemsFor, MUSIC_DOMAIN, qualitySummary } from './jobs.ts'
 import { cancelJob, createJob, getJob, listJobs, resumeJob, runWorker, spawnWorker, statusLabel } from '../core/jobs.ts'
 import { addSource, listSources, loadEnabledSources, orphanScripts, removeSource, setSourceEnabled } from './lx/store.ts'
@@ -1508,12 +1509,52 @@ const playlistDelete: Command = {
   },
 }
 
+
+const commentsCmd: Command = {
+  name: 'music comments',
+  summary: '看某首歌的网易云评论（只读；默认最新，--hot 看热评）',
+  usage: 'astra music comments <ref|id> [--hot] [--limit 20] [--offset 0]',
+  notes: [
+    '歌曲可以是 `wy:<id>`、纯数字 id 或歌曲链接',
+    '默认按时间倒序给最新评论；`--hot` 改看热评（热评未必出现在最新列表里）',
+    '`total` 是全量评论条数，`returned` 是本次返回条数，翻页用 `--offset`',
+    '只读接口，不会点赞也不会发评论',
+  ],
+  options: {
+    hot: { type: 'boolean', description: '看热评而不是最新' },
+    limit: { type: 'string', short: 'n', description: '返回几条，默认 20（最多 100）', valueName: 'n' },
+    offset: { type: 'string', description: '翻页偏移，默认 0', valueName: 'n' },
+  },
+  minArgs: 1,
+  maxArgs: 1,
+  async run({ positionals, values, signal }) {
+    const ids = parseTrackIds([positionals[0] as string])
+    const trackId = ids[0] as string
+    const limit = intOf(values.limit, 20, 1, 100, 'limit')
+    const offset = intOf(values.offset, 0, 0, 100000, 'offset')
+    const page = await fetchComments(trackId, { limit, offset, hot: values.hot === true }, signal)
+    const time = (ms: number | null) => (ms ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '-')
+    return {
+      data: { ...page, returned: page.comments.length, offset, truncated: page.more },
+      table: {
+        headers: ['赞', '用户', '时间', '评论'],
+        rows: page.comments.map((c) => [
+          c.likedCount,
+          c.user ?? '-',
+          time(c.time),
+          c.content.length > 60 ? c.content.slice(0, 60) + '…' : c.content,
+        ]),
+      },
+    }
+  },
+}
+
 export const musicCommands: Command[] = [
   get, search, info, batch, have, forget, templateCmd, lyricCmd,
   job, jobs, jobCancel, jobResume, worker,
   loginPlain, loginStart, loginPoll, loginWait, account, logout, playlists, daily, liked, upgrade,
   subscribeAdd, subscribeList, subscribeSet, subscribeRemove, subscribeRun,
   sourceList, sourceAdd, sourceRemove, sourceToggle(true), sourceToggle(false), sourceTest,
-  playlistCreate, playlistAdd, playlistRemove, playlistRename, playlistDelete,
+  playlistCreate, playlistAdd, playlistRemove, playlistRename, playlistDelete, commentsCmd,
   coversCmd, m3uCmd, retag,
 ]

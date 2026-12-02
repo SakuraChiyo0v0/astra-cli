@@ -570,6 +570,22 @@
       ]
     },
     {
+      "command": "music comments",
+      "summary": "看某首歌的网易云评论（只读；默认最新，--hot 看热评）",
+      "usage": "astra music comments <ref|id> [--hot] [--limit 20] [--offset 0]",
+      "options": {
+        "--hot": "看热评而不是最新",
+        "--limit <n>": "返回几条，默认 20（最多 100）",
+        "--offset <n>": "翻页偏移，默认 0"
+      },
+      "notes": [
+        "歌曲可以是 `wy:<id>`、纯数字 id 或歌曲链接",
+        "默认按时间倒序给最新评论；`--hot` 改看热评（热评未必出现在最新列表里）",
+        "`total` 是全量评论条数，`returned` 是本次返回条数，翻页用 `--offset`",
+        "只读接口，不会点赞也不会发评论"
+      ]
+    },
+    {
       "command": "music covers",
       "summary": "给每张专辑目录补一张 cover.jpg（从文件内嵌封面提取，不联网）",
       "usage": "astra music covers [--dir <路径>] [--verify]",
