@@ -7,7 +7,7 @@
 import { AstraError, invalidInput } from '../core/errors.ts'
 import { notify } from '../core/notify.ts'
 import { getConfig, setConfig, musicRoot } from '../core/config.ts'
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { Command } from '../core/command.ts'
 import { isQuality, type Quality } from './audio.ts'
@@ -1688,12 +1688,13 @@ const analyzeCmd: Command = {
 const vibeCmd: Command = {
   name: 'music vibe',
   summary: '按 BPM / 能量 / 明亮度挑歌，可一键建成网易云歌单',
-  usage: 'astra music vibe [--bpm 120-180] [--energy high] [--bright mid] [--conf 1.2] [--limit 50] [--name <歌单名>]',
+  usage: 'astra music vibe [--bpm 120-180] [--energy high] [--bright mid] [--conf 1.2] [--limit 50] [--name <歌单名>] [--m3u <路径>]',
   notes: [
     '前提：先跑过 `music analyze`，只会有音频特征的曲目（没算过的不出现）',
     '--bpm 支持 `120-180` / `>120` / `<90`；--energy 与 --bright 取 low|mid|high',
     '默认只列候选；给 `--name` 会新建网易云歌单并把这些歌加进去',
     '`--conf` 是 BPM 置信度门槛，默认 1.2（低于它的 BPM 不可信）',
+    '`--m3u <路径>` 写成 M3U8（本地文件也能带走，网易云歌单装不下 local 曲目）',
   ],
   options: {
     bpm: { type: 'string', description: 'BPM 条件，如 120-180 / >120 / <90', valueName: 'range' },
@@ -1702,6 +1703,8 @@ const vibeCmd: Command = {
     conf: { type: 'string', description: 'BPM 置信度门槛，默认 1.2', valueName: 'n' },
     limit: { type: 'string', short: 'n', description: '最多几首，默认 50', valueName: 'n' },
     name: { type: 'string', description: '给名字就新建网易云歌单并加歌', valueName: 'name' },
+    m3u: { type: 'string', description: '把结果写成 M3U8 到指定路径', valueName: 'path' },
+    'm3u-prefix': { type: 'string', description: '把 /host-root/volume1 换成这个前缀（如 Z:\\volume1，给 Windows 播放器用）', valueName: 'prefix' },
   },
   maxArgs: 0,
   async run({ values }) {
@@ -1725,6 +1728,20 @@ const vibeCmd: Command = {
       energy: level(values.energy), bright: level(values.bright),
       minConfidence: Number.isFinite(conf) ? conf : 1.2, limit,
     })
+    let m3uPath: string | null = null
+    if (typeof values.m3u === 'string') {
+      const lines = ['#EXTM3U']
+      for (const t of picked.tracks) {
+        lines.push(`#EXTINF:-1,${t.artists} - ${t.title}`)
+        const prefix = typeof values['m3u-prefix'] === 'string' ? values['m3u-prefix'] as string : null
+        const out = prefix
+          ? t.filePath.replace('/host-root/volume1', prefix).split('/').join('\\').replace(/\\\\/g, '\\')
+          : t.filePath
+        lines.push(out)
+      }
+      writeFileSync(values.m3u, lines.join('\n') + '\n', 'utf8')
+      m3uPath = values.m3u
+    }
     let created: { id: string; name: string; url: string } | undefined
     if (typeof values.name === 'string' && picked.tracks.length > 0) {
       created = await createPlaylist(values.name)
@@ -1737,6 +1754,7 @@ const vibeCmd: Command = {
         analyzed: picked.analyzed,
         truncated: picked.matched > picked.tracks.length,
         playlist: created ?? null,
+        m3u: m3uPath,
         tracks: picked.tracks,
       },
       table: {

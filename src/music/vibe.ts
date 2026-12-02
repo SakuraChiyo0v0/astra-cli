@@ -23,6 +23,7 @@ export interface VibeTrack {
   ref: string
   title: string
   artists: string
+  filePath: string
   bpm: number
   bpmConfidence: number
   energy: number
@@ -68,14 +69,15 @@ export async function pickByVibe(q: VibeQuery): Promise<{ tracks: VibeTrack[]; m
                            else f.platform || ':' || f.native_id end as ref,
                       f.bpm, f.bpm_confidence, f.energy, f.brightness,
                       coalesce(t.title, f.title) as title,
-                      coalesce(t.artists, f.artists) as artists
+                      coalesce(t.artists, f.artists) as artists,
+                      f.file_path as file_path
                  from ${db.table} f
                  left join tracks t on t.platform = f.platform and t.native_id = f.native_id
                 where ${where.join(' and ')}
                 order by f.bpm_confidence desc, f.bpm desc`
   const rows = await db.conn.query<{
     ref: string; bpm: number; bpm_confidence: number; energy: number; brightness: number;
-    title: string; artists: string
+    title: string; artists: string; file_path: string
   }>(sql, params)
   const analyzedRow = await db.conn.query<{ n: number }>(`select count(*) as n from ${db.table}`)
   const analyzed = Number(analyzedRow[0]?.n ?? 0)
@@ -92,6 +94,7 @@ export async function pickByVibe(q: VibeQuery): Promise<{ tracks: VibeTrack[]; m
     ref: r.ref,
     title: r.title ?? '(未知)',
     artists: artistsOf(r.artists),
+    filePath: r.file_path,
     bpm: Number(r.bpm),
     bpmConfidence: Number(r.bpm_confidence),
     energy: Number(r.energy),

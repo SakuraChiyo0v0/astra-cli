@@ -646,20 +646,22 @@
     {
       "command": "music vibe",
       "summary": "按 BPM / 能量 / 明亮度挑歌，可一键建成网易云歌单",
-      "usage": "astra music vibe [--bpm 120-180] [--energy high] [--bright mid] [--conf 1.2] [--limit 50] [--name <歌单名>]",
+      "usage": "astra music vibe [--bpm 120-180] [--energy high] [--bright mid] [--conf 1.2] [--limit 50] [--name <歌单名>] [--m3u <路径>]",
       "options": {
         "--bpm <range>": "BPM 条件，如 120-180 / >120 / <90",
         "--energy <level>": "能量档 low|mid|high",
         "--bright <level>": "明亮度档 low|mid|high",
         "--conf <n>": "BPM 置信度门槛，默认 1.2",
         "--limit <n>": "最多几首，默认 50",
-        "--name <name>": "给名字就新建网易云歌单并加歌"
+        "--name <name>": "给名字就新建网易云歌单并加歌",
+        "--m3u <path>": "把结果写成 M3U8 到指定路径"
       },
       "notes": [
         "前提：先跑过 `music analyze`，只会有音频特征的曲目（没算过的不出现）",
         "--bpm 支持 `120-180` / `>120` / `<90`；--energy 与 --bright 取 low|mid|high",
         "默认只列候选；给 `--name` 会新建网易云歌单并把这些歌加进去",
-        "`--conf` 是 BPM 置信度门槛，默认 1.2（低于它的 BPM 不可信）"
+        "`--conf` 是 BPM 置信度门槛，默认 1.2（低于它的 BPM 不可信）",
+        "`--m3u <路径>` 写成 M3U8（本地文件也能带走，网易云歌单装不下 local 曲目）"
       ]
     },
     {
