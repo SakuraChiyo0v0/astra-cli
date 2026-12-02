@@ -1,3 +1,11 @@
+## 0.66.0
+
+- 新增三个发现类只读命令：
+  - `music recent [--limit]` 本周听歌排行（`/api/v1/play/record?uid&type=1`，weekData 带 playCount）
+  - `music charts [--id] [--limit]` 排行榜列表（65 个榜）；给 `--id` 时复用歌单接口取曲目
+  - `music fm [--limit]` 私人 FM（`/api/v1/radio/get`），一批按口味推的歌
+- 三者都带 `--table` 与人眼想要的列（次数/歌名/歌手、榜名/更新频率）
+
 ## 0.65.0
 
 - 新增 `music comments <ref> [--hot] [--limit] [--offset]`：读网易云歌曲评论（只读）

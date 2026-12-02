@@ -586,6 +586,44 @@
       ]
     },
     {
+      "command": "music recent",
+      "summary": "本周听歌记录（按播放次数，登录后才有）",
+      "usage": "astra music recent [--limit 20]",
+      "options": {
+        "--limit <n>": "默认 20，最多 100"
+      },
+      "notes": [
+        "数据是网易云自己的「听歌排行」周榜，不是本地播放记录",
+        "`playCount` 是这首歌本周播了几次（累计 14 次以上进入排行）",
+        "想按这个口味建歌单：把 ref 拿出来喂 `music playlist add`"
+      ]
+    },
+    {
+      "command": "music charts",
+      "summary": "排行榜：不带参数列全部榜，给 --id 看榜内曲目",
+      "usage": "astra music charts [--id <榜id>] [--limit 20]",
+      "options": {
+        "--id <id>": "榜 id（从列表里取）",
+        "--limit <n>": "榜内曲目显示几条，默认 20"
+      },
+      "notes": [
+        "不带 `--id` 列出所有榜（飙升 / 新歌 / 原创 / 热歌…）及其 id",
+        "带 `--id` 时返回该榜曲目，可以直接把 ref 交给 `music get` 下载"
+      ]
+    },
+    {
+      "command": "music fm",
+      "summary": "私人 FM：按口味推一批歌（登录后才有）",
+      "usage": "astra music fm [--limit 10]",
+      "options": {
+        "--limit <n>": "默认 10，最多 50"
+      },
+      "notes": [
+        "每次调用拿一批新的；喜欢就 `music get wy:<id>` 下下来",
+        "返回里的 id 是网易云歌曲 id，可直接给 `music playlist add`"
+      ]
+    },
+    {
       "command": "music covers",
       "summary": "给每张专辑目录补一张 cover.jpg（从文件内嵌封面提取，不联网）",
       "usage": "astra music covers [--dir <路径>] [--verify]",

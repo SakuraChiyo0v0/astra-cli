@@ -24,6 +24,7 @@ import {
 } from './subscribe.ts'
 import { createPlaylist, manipulateTracks, renamePlaylist, prepareDelete, confirmDelete, parseTrackIds } from './playlist-edit.ts'
 import { fetchComments } from './comments.ts'
+import { personalFm, playRecord, topLists, topListTracks } from './discover.ts'
 import { jobItemsFor, MUSIC_DOMAIN, qualitySummary } from './jobs.ts'
 import { cancelJob, createJob, getJob, listJobs, resumeJob, runWorker, spawnWorker, statusLabel } from '../core/jobs.ts'
 import { addSource, listSources, loadEnabledSources, orphanScripts, removeSource, setSourceEnabled } from './lx/store.ts'
@@ -1549,6 +1550,88 @@ const commentsCmd: Command = {
   },
 }
 
+
+const recentCmd: Command = {
+  name: 'music recent',
+  summary: '本周听歌记录（按播放次数，登录后才有）',
+  usage: 'astra music recent [--limit 20]',
+  notes: [
+    '数据是网易云自己的「听歌排行」周榜，不是本地播放记录',
+    '`playCount` 是这首歌本周播了几次（累计 14 次以上进入排行）',
+    '想按这个口味建歌单：把 ref 拿出来喂 `music playlist add`',
+  ],
+  options: { limit: { type: 'string', short: 'n', description: '默认 20，最多 100', valueName: 'n' } },
+  maxArgs: 0,
+  async run({ values, signal }) {
+    const status = await accountStatus(signal)
+    const { userId } = requireSession(status.userId, signal)
+    const limit = intOf(values.limit, 20, 1, 100, 'limit')
+    const rows = await playRecord(userId, limit, signal)
+    return {
+      data: { account: { userId, nickname: status.nickname }, returned: rows.length, tracks: rows },
+      table: {
+        headers: ['次数', '歌名', '歌手'],
+        rows: rows.map((r) => [r.playCount, r.title, r.artists.join(' / ')]),
+      },
+    }
+  },
+}
+
+const chartsCmd: Command = {
+  name: 'music charts',
+  summary: '排行榜：不带参数列全部榜，给 --id 看榜内曲目',
+  usage: 'astra music charts [--id <榜id>] [--limit 20]',
+  notes: [
+    '不带 `--id` 列出所有榜（飙升 / 新歌 / 原创 / 热歌…）及其 id',
+    '带 `--id` 时返回该榜曲目，可以直接把 ref 交给 `music get` 下载',
+  ],
+  options: {
+    id: { type: 'string', description: '榜 id（从列表里取）', valueName: 'id' },
+    limit: { type: 'string', short: 'n', description: '榜内曲目显示几条，默认 20', valueName: 'n' },
+  },
+  maxArgs: 0,
+  async run({ values, signal }) {
+    const limit = intOf(values.limit, 20, 1, 500, 'limit')
+    if (typeof values.id === 'string') {
+      const page = await topListTracks(values.id, signal)
+      const tracks = page.tracks.slice(0, limit)
+      return {
+        data: { id: values.id, name: page.name, total: page.tracks.length, returned: tracks.length, tracks },
+        table: {
+          headers: ['#', '歌名', '歌手'],
+          rows: tracks.map((t, i) => [i + 1, t.title, t.artists.join(' / ')]),
+        },
+      }
+    }
+    const lists = await topLists(signal)
+    const shown = lists.slice(0, limit)
+    return {
+      data: { total: lists.length, returned: shown.length, truncated: shown.length < lists.length, lists: shown },
+      table: { headers: ['id', '榜名', '更新频率'], rows: shown.map((l) => [l.id, l.name, l.updateFrequency ?? '-']) },
+    }
+  },
+}
+
+const fmCmd: Command = {
+  name: 'music fm',
+  summary: '私人 FM：按口味推一批歌（登录后才有）',
+  usage: 'astra music fm [--limit 10]',
+  notes: [
+    '每次调用拿一批新的；喜欢就 `music get wy:<id>` 下下来',
+    '返回里的 id 是网易云歌曲 id，可直接给 `music playlist add`',
+  ],
+  options: { limit: { type: 'string', short: 'n', description: '默认 10，最多 50', valueName: 'n' } },
+  maxArgs: 0,
+  async run({ values, signal }) {
+    const limit = intOf(values.limit, 10, 1, 50, 'limit')
+    const tracks = await personalFm(limit, signal)
+    return {
+      data: { returned: tracks.length, tracks },
+      table: { headers: ['歌名', '歌手', '专辑'], rows: tracks.map((t) => [t.title, t.artists.join(' / '), t.album ?? '-']) },
+    }
+  },
+}
+
 export const musicCommands: Command[] = [
   get, search, info, batch, have, forget, templateCmd, lyricCmd,
   job, jobs, jobCancel, jobResume, worker,
@@ -1556,5 +1639,6 @@ export const musicCommands: Command[] = [
   subscribeAdd, subscribeList, subscribeSet, subscribeRemove, subscribeRun,
   sourceList, sourceAdd, sourceRemove, sourceToggle(true), sourceToggle(false), sourceTest,
   playlistCreate, playlistAdd, playlistRemove, playlistRename, playlistDelete, commentsCmd,
+  recentCmd, chartsCmd, fmCmd,
   coversCmd, m3uCmd, retag,
 ]
