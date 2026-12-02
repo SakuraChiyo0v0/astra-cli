@@ -1,3 +1,10 @@
+## 0.64.0
+
+- 新增 `music playlist create|add|remove|rename|delete`：网易云歌单写操作
+  - `create` / `add` / `remove` / `rename` 直接生效；`delete` 是两步确认（预览 + 5 分钟一次性令牌）
+  - 走 `/weapi/playlist/*`，**必须带 cookie 里的 `csrf_token`**，否则一律 403 illegal request；老的 `/api/playlist/create` 即使带 csrf 也回 400
+  - `add` / `remove` 接受 `wy:<id>` 或纯数字 id，重复添加幂等
+
 ## 0.63.1
 
 `astra x doctor` 增加 `account` 检查：登录态有效不等于账号可用。

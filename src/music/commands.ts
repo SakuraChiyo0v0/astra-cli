@@ -22,6 +22,7 @@ import {
   addSubscription, dueSubscriptions, fetchSubscriptionTracks, findSubscription, listSubscriptions,
   recentRuns, removeSubscription, runSubscription, setSubscription, type SubscribeKind,
 } from './subscribe.ts'
+import { createPlaylist, manipulateTracks, renamePlaylist, prepareDelete, confirmDelete, parseTrackIds } from './playlist-edit.ts'
 import { jobItemsFor, MUSIC_DOMAIN, qualitySummary } from './jobs.ts'
 import { cancelJob, createJob, getJob, listJobs, resumeJob, runWorker, spawnWorker, statusLabel } from '../core/jobs.ts'
 import { addSource, listSources, loadEnabledSources, orphanScripts, removeSource, setSourceEnabled } from './lx/store.ts'
@@ -1421,11 +1422,98 @@ function planDigest(plan: RetagPlan): string {
   return createHash('sha256').update(lines.join('\n')).digest('hex').slice(0, 24)
 }
 
+
+const playlistCreate: Command = {
+  name: 'music playlist create',
+  summary: '新建网易云歌单（写操作，会出现在你的账号里）',
+  usage: 'astra music playlist create <名字>',
+  notes: ['返回新歌单的 id 和链接；歌名可以带空格，不用加引号'],
+  minArgs: 1,
+  maxArgs: 10,
+  async run({ positionals }) {
+    const name = positionals.join(' ').trim()
+    const created = await createPlaylist(name)
+    return { data: { ...created, total: 1 } }
+  },
+}
+
+const playlistAdd: Command = {
+  name: 'music playlist add',
+  summary: '往网易云歌单里加歌（写操作，幂等）',
+  usage: 'astra music playlist add <歌单id> <ref|id...>',
+  notes: [
+    '歌曲可以是 `wy:<id>`，也可以是纯数字 id，最多一次 200 首',
+    '重复添加同一首不会报错（网易云幂等）',
+  ],
+  minArgs: 2,
+  maxArgs: 200,
+  async run({ positionals }) {
+    const [pid, ...refs] = positionals
+    const ids = parseTrackIds(refs as string[])
+    const result = await manipulateTracks('add', pid as string, ids)
+    return { data: { ...result, total: ids.length } }
+  },
+}
+
+const playlistRemove: Command = {
+  name: 'music playlist remove',
+  summary: '从网易云歌单里移除歌（写操作，只动歌单不删文件）',
+  usage: 'astra music playlist remove <歌单id> <ref|id...>',
+  notes: ['只改歌单成员关系，不碰本地文件和曲库记录'],
+  minArgs: 2,
+  maxArgs: 200,
+  async run({ positionals }) {
+    const [pid, ...refs] = positionals
+    const ids = parseTrackIds(refs as string[])
+    const result = await manipulateTracks('del', pid as string, ids)
+    return { data: { ...result, total: ids.length } }
+  },
+}
+
+const playlistRename: Command = {
+  name: 'music playlist rename',
+  summary: '给网易云歌单改名（写操作）',
+  usage: 'astra music playlist rename <歌单id> <新名字>',
+  minArgs: 2,
+  maxArgs: 10,
+  async run({ positionals }) {
+    const [pid, ...rest] = positionals
+    const result = await renamePlaylist(pid as string, rest.join(' '))
+    return { data: result }
+  },
+}
+
+const playlistDelete: Command = {
+  name: 'music playlist delete',
+  summary: '删除网易云歌单（不可逆，两步确认）',
+  usage: 'astra music playlist delete <歌单id> [--confirm <token>]',
+  notes: [
+    '**删歌单不可逆**：第一次调用只返回待确认信息和一次性令牌，不动账号',
+    '把歌单名给用户确认后，再用 `--confirm <token>` 执行；令牌 5 分钟有效',
+    '歌单里的歌本身不受影响（只是不再属于这张歌单）',
+  ],
+  options: { confirm: { type: 'string', description: '执行之前预览生成的令牌', valueName: 'token' } },
+  minArgs: 1,
+  maxArgs: 1,
+  async run({ positionals, values }) {
+    if (typeof values.confirm === 'string') {
+      const result = await confirmDelete(values.confirm)
+      return { data: result }
+    }
+    const pending = prepareDelete(positionals[0] as string)
+    return {
+      data: { status: 'needs_confirmation', playlistId: pending.playlistId, token: pending.token, expiresInSeconds: 300 },
+      warnings: ['这是删除歌单的预览，还没有执行；确认后带 --confirm 令牌再跑一次'],
+    }
+  },
+}
+
 export const musicCommands: Command[] = [
   get, search, info, batch, have, forget, templateCmd, lyricCmd,
   job, jobs, jobCancel, jobResume, worker,
   loginPlain, loginStart, loginPoll, loginWait, account, logout, playlists, daily, liked, upgrade,
   subscribeAdd, subscribeList, subscribeSet, subscribeRemove, subscribeRun,
   sourceList, sourceAdd, sourceRemove, sourceToggle(true), sourceToggle(false), sourceTest,
+  playlistCreate, playlistAdd, playlistRemove, playlistRename, playlistDelete,
   coversCmd, m3uCmd, retag,
 ]

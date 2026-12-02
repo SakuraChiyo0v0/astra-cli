@@ -523,6 +523,53 @@
       }
     },
     {
+      "command": "music playlist create",
+      "summary": "新建网易云歌单（写操作，会出现在你的账号里）",
+      "usage": "astra music playlist create <名字>",
+      "options": {},
+      "notes": [
+        "返回新歌单的 id 和链接；歌名可以带空格，不用加引号"
+      ]
+    },
+    {
+      "command": "music playlist add",
+      "summary": "往网易云歌单里加歌（写操作，幂等）",
+      "usage": "astra music playlist add <歌单id> <ref|id...>",
+      "options": {},
+      "notes": [
+        "歌曲可以是 `wy:<id>`，也可以是纯数字 id，最多一次 200 首",
+        "重复添加同一首不会报错（网易云幂等）"
+      ]
+    },
+    {
+      "command": "music playlist remove",
+      "summary": "从网易云歌单里移除歌（写操作，只动歌单不删文件）",
+      "usage": "astra music playlist remove <歌单id> <ref|id...>",
+      "options": {},
+      "notes": [
+        "只改歌单成员关系，不碰本地文件和曲库记录"
+      ]
+    },
+    {
+      "command": "music playlist rename",
+      "summary": "给网易云歌单改名（写操作）",
+      "usage": "astra music playlist rename <歌单id> <新名字>",
+      "options": {}
+    },
+    {
+      "command": "music playlist delete",
+      "summary": "删除网易云歌单（不可逆，两步确认）",
+      "usage": "astra music playlist delete <歌单id> [--confirm <token>]",
+      "options": {
+        "--confirm <token>": "执行之前预览生成的令牌"
+      },
+      "notes": [
+        "**删歌单不可逆**：第一次调用只返回待确认信息和一次性令牌，不动账号",
+        "把歌单名给用户确认后，再用 `--confirm <token>` 执行；令牌 5 分钟有效",
+        "歌单里的歌本身不受影响（只是不再属于这张歌单）"
+      ]
+    },
+    {
       "command": "music covers",
       "summary": "给每张专辑目录补一张 cover.jpg（从文件内嵌封面提取，不联网）",
       "usage": "astra music covers [--dir <路径>] [--verify]",
