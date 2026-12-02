@@ -624,6 +624,24 @@
       ]
     },
     {
+      "command": "music analyze",
+      "summary": "算音频特征（BPM / 能量 / 明亮度 / 节奏规整度）并写库，幂等可增量",
+      "usage": "astra music analyze [--limit N] [--dir <目录>] [--concurrency 2] [--force]",
+      "options": {
+        "--limit <n>": "最多算几首",
+        "--dir <path>": "只算这个目录下的文件",
+        "--concurrency <n>": "并发，默认 2（最多 8）",
+        "--force": "已有记录也重算"
+      },
+      "notes": [
+        "用 ffmpeg 解码成单声道 22.05kHz 再算，不改动任何音频文件",
+        "结果落库 `music.audio_feature`（主键 platform+native_id），重复跑会跳过已算过的",
+        "`--force` 强制重算；`--limit` 适合先拿 20 首校准",
+        "BPM 对古典/自由节奏会偏低，看 `bpm_confidence`（<1.2 不可信）",
+        "只算音频，不判断是否纯音乐——那件事走歌词（hasLyric）而不是波形"
+      ]
+    },
+    {
       "command": "music covers",
       "summary": "给每张专辑目录补一张 cover.jpg（从文件内嵌封面提取，不联网）",
       "usage": "astra music covers [--dir <路径>] [--verify]",

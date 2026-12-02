@@ -1,3 +1,13 @@
+## 0.67.0
+
+- 新增 `music analyze`：算 BPM / 能量 / 动态范围 / 明亮度 / 节奏规整度并落库（幂等、可增量）
+  - ffmpeg 解成单声道 22.05k float PCM，纯 TS 做 FFT + 谱通量起点 + 自相关测速，不引入新依赖
+  - 表 `music.audio_feature`（SQLite 侧 music_audio_feature），主键 platform+native_id，带 analysis_version
+  - **BPM 必须折倍频**：单峰自相关会把 120 BPM 测成 60；现在把所有峰折进 70–180 再按强度取最好，
+    confidence 用「最好/次好另一个 BPM」，<1.2 视为不可信
+  - 只算音频，不判断纯音乐（那件事走歌词 hasLyric）
+- tests/music-dsp.test.ts：FFT 直流分量、120/90 BPM 合成节拍、静音不出 BPM、帧率常量
+
 ## 0.66.0
 
 - 新增三个发现类只读命令：
