@@ -25,7 +25,7 @@ import {
 import { createPlaylist, manipulateTracks, renamePlaylist, prepareDelete, confirmDelete, parseTrackIds } from './playlist-edit.ts'
 import { fetchComments } from './comments.ts'
 import { personalFm, playRecord, topLists, topListTracks } from './discover.ts'
-import { analyzeTracks } from './audio-features.ts'
+import { analyzeTracks, scanLocalFiles } from './audio-features.ts'
 import { parseBpm, pickByVibe } from './vibe.ts'
 import { jobItemsFor, MUSIC_DOMAIN, qualitySummary } from './jobs.ts'
 import { cancelJob, createJob, getJob, listJobs, resumeJob, runWorker, spawnWorker, statusLabel } from '../core/jobs.ts'
@@ -1638,24 +1638,31 @@ const fmCmd: Command = {
 const analyzeCmd: Command = {
   name: 'music analyze',
   summary: '算音频特征（BPM / 能量 / 明亮度 / 节奏规整度）并写库，幂等可增量',
-  usage: 'astra music analyze [--limit N] [--dir <目录>] [--concurrency 2] [--force]',
+  usage: 'astra music analyze [--limit N] [--dir <目录>] [--scan-dir <目录>] [--concurrency 2] [--force]',
   notes: [
     '用 ffmpeg 解码成单声道 22.05kHz 再算，不改动任何音频文件',
     '结果落库 `music.audio_feature`（主键 platform+native_id），重复跑会跳过已算过的',
     '`--force` 强制重算；`--limit` 适合先拿 20 首校准',
     'BPM 对古典/自由节奏会偏低，看 `bpm_confidence`（<1.2 不可信）',
     '只算音频，不判断是否纯音乐——那件事走歌词（hasLyric）而不是波形',
+    '`--scan-dir` 直接扫盘（B 站音频、手动放的文件也在内），记成 platform=local',
   ],
   options: {
     limit: { type: 'string', short: 'n', description: '最多算几首', valueName: 'n' },
-    dir: { type: 'string', description: '只算这个目录下的文件', valueName: 'path' },
+    dir: { type: 'string', description: '只算曲库里这个目录下的文件', valueName: 'path' },
+    'scan-dir': { type: 'string', description: '扫这个目录的音频文件（含未入库的）', valueName: 'path' },
     concurrency: { type: 'string', short: 'c', description: '并发，默认 2（最多 8）', valueName: 'n' },
     force: { type: 'boolean', description: '已有记录也重算' },
   },
   maxArgs: 0,
   async run({ values }) {
-    let tracks = await allTracks()
-    if (typeof values.dir === 'string') tracks = tracks.filter((t) => t.path.startsWith(values.dir as string))
+    let tracks: Awaited<ReturnType<typeof allTracks>> | ReturnType<typeof scanLocalFiles>
+    if (typeof values['scan-dir'] === 'string') {
+      tracks = scanLocalFiles(values['scan-dir'] as string)
+    } else {
+      tracks = await allTracks()
+      if (typeof values.dir === 'string') tracks = tracks.filter((t) => t.path.startsWith(values.dir as string))
+    }
     if (values.limit !== undefined) tracks = tracks.slice(0, intOf(values.limit, 20, 1, 100000, 'limit'))
     const concurrency = values.concurrency === undefined ? 2 : intOf(values.concurrency, 2, 1, 8, 'concurrency')
     const result = await analyzeTracks(tracks, { force: values.force === true, concurrency })

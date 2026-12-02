@@ -5,12 +5,23 @@
  * 重算用 `--force`；`analysis_version` 变了老记录会被视为过期。
  */
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import path from 'node:path'
 import { openDatabase } from '../core/db/index.ts'
 import type { Conn } from '../core/db/adapter.ts'
 import { AstraError } from '../core/errors.ts'
 import { analyzePcm, ANALYSIS_VERSION, type AudioFeatures } from './dsp.ts'
-import type { LibraryTrack } from './library.ts'
+/** 统一的分析条目：astra 曲库的行，或扫盘得到的本地文件。 */
+export interface AnalyzeItem {
+  platform: string
+  id: string
+  title: string
+  artists: string | string[]
+  path: string
+}
+
+const AUDIO_EXT = new Set(['.flac', '.mp3', '.m4a', '.wav', '.ogg', '.opus', '.aac'])
 
 const SAMPLE_RATE = 11025
 
@@ -35,10 +46,23 @@ export async function openFeatureDb(): Promise<{ conn: Conn; dialectName: string
     brightness real,
     onset_regularity real,
     onsets integer,
+    title text,
+    artists text,
     analysis_version integer not null,
     computed_at text not null,
     primary key (platform, native_id)
   )`)
+  for (const col of ['title', 'artists']) {
+    try {
+      if (dialectName === 'postgres') {
+        await db.conn.exec(`alter table ${table} add column if not exists ${col} text`)
+      } else {
+        await db.conn.exec(`alter table ${table} add column ${col} text`)
+      }
+    } catch {
+      // 列已存在：SQLite 不支持 if not exists，报 duplicate column 属正常
+    }
+  }
   return { conn: db.conn, dialectName, table }
 }
 
@@ -79,6 +103,8 @@ export interface FeatureRow extends AudioFeatures {
   platform: string
   nativeId: string
   filePath: string
+  title?: string | null
+  artists?: string | null
   analysisVersion: number
   computedAt: string
 }
@@ -96,16 +122,17 @@ export async function saveFeature(db: Awaited<ReturnType<typeof openFeatureDb>>,
   const values = [
     row.platform, row.nativeId, row.filePath, row.durationMs, row.bpm, row.bpmConfidence,
     row.energy, row.dynamicRange, row.brightness, row.onsetRegularity, row.onsets,
-    row.analysisVersion, row.computedAt,
+    row.title ?? null, row.artists ?? null, row.analysisVersion, row.computedAt,
   ]
   await db.conn.exec(
     `insert into ${db.table} (platform, native_id, file_path, duration_ms, bpm, bpm_confidence, energy,
-      dynamic_range, brightness, onset_regularity, onsets, analysis_version, computed_at)
+      dynamic_range, brightness, onset_regularity, onsets, title, artists, analysis_version, computed_at)
      values (${values.map(() => '?').join(',')})
      on conflict (platform, native_id) do update set
        file_path=excluded.file_path, duration_ms=excluded.duration_ms, bpm=excluded.bpm,
        bpm_confidence=excluded.bpm_confidence, energy=excluded.energy, dynamic_range=excluded.dynamic_range,
        brightness=excluded.brightness, onset_regularity=excluded.onset_regularity, onsets=excluded.onsets,
+       title=excluded.title, artists=excluded.artists,
        analysis_version=excluded.analysis_version, computed_at=excluded.computed_at`,
     values,
   )
@@ -114,17 +141,17 @@ export async function saveFeature(db: Awaited<ReturnType<typeof openFeatureDb>>,
 export interface AnalyzeOptions {
   force?: boolean
   concurrency?: number
-  onProgress?: (done: number, total: number, track: LibraryTrack) => void
+  onProgress?: (done: number, total: number, track: AnalyzeItem) => void
 }
 
 export interface AnalyzeResult {
   scanned: number
   analyzed: number
   skipped: number
-  failed: { track: LibraryTrack; error: string }[]
+  failed: { track: AnalyzeItem; error: string }[]
 }
 
-export async function analyzeTracks(tracks: LibraryTrack[], opts: AnalyzeOptions = {}): Promise<AnalyzeResult> {
+export async function analyzeTracks(tracks: AnalyzeItem[], opts: AnalyzeOptions = {}): Promise<AnalyzeResult> {
   const db = await openFeatureDb()
   const done = opts.force ? new Set<string>() : await existingKeys(db)
   const concurrency = Math.max(1, Math.min(8, opts.concurrency ?? 2))
@@ -134,7 +161,7 @@ export async function analyzeTracks(tracks: LibraryTrack[], opts: AnalyzeOptions
 
   const worker = async (): Promise<void> => {
     while (index < tracks.length) {
-      const track = tracks[index++] as LibraryTrack
+      const track = tracks[index++] as AnalyzeItem
       if (!track.path || !existsSync(track.path)) {
         result.failed.push({ track, error: '文件不存在' })
         finished++
@@ -154,6 +181,8 @@ export async function analyzeTracks(tracks: LibraryTrack[], opts: AnalyzeOptions
           platform: track.platform,
           nativeId: track.id,
           filePath: track.path,
+          title: track.title,
+          artists: Array.isArray(track.artists) ? track.artists.join(' / ') : track.artists,
           analysisVersion: ANALYSIS_VERSION,
           computedAt: new Date().toISOString(),
         })
@@ -168,4 +197,47 @@ export async function analyzeTracks(tracks: LibraryTrack[], opts: AnalyzeOptions
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()))
   return result
+}
+
+
+/**
+ * 扫目录拿本地音频（不在 astra tracks 里的，比如 B 站音频）。
+ * native_id 用路径哈希，稳定且不会因为文件名重复而撞车。
+ */
+export function scanLocalFiles(dir: string, max = 100000): AnalyzeItem[] {
+  const out: AnalyzeItem[] = []
+  const walk = (current: string): void => {
+    if (out.length >= max) return
+    let entries: string[]
+    try {
+      entries = readdirSync(current)
+    } catch {
+      return
+    }
+    for (const name of entries) {
+      const full = path.join(current, name)
+      let st
+      try {
+        st = statSync(full)
+      } catch {
+        continue
+      }
+      if (st.isDirectory()) {
+        walk(full)
+        continue
+      }
+      if (!AUDIO_EXT.has(path.extname(name).toLowerCase())) continue
+      const id = createHash('sha1').update(full).digest('hex').slice(0, 16)
+      out.push({
+        platform: 'local',
+        id,
+        title: path.basename(name, path.extname(name)),
+        artists: path.basename(path.dirname(full)),
+        path: full,
+      })
+      if (out.length >= max) return
+    }
+  }
+  walk(dir)
+  return out
 }

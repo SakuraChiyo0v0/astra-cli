@@ -1,3 +1,11 @@
+## 0.69.0
+
+- `music analyze --scan-dir <目录>`：直接扫盘分析（B 站音频/手动放的文件），记 platform=local，
+  native_id 用路径 sha1 前 16 位；title 取文件名、artists 取父目录名
+- audio_feature 加 title/artists 列（PG 用 add column if not exists，SQLite 用 try/catch 兜住重复列）
+- `music vibe` 改 LEFT JOIN tracks：本地文件也能出现在结果里，ref 形如 local:<hash>；
+  歌手列把 JSON 数组拆成 "A / B"，空值给 (未知)
+
 ## 0.68.0
 
 - 新增 `music vibe`：按 BPM / 能量 / 明亮度从 `music.audio_feature` 挑歌

@@ -64,10 +64,13 @@ export async function pickByVibe(q: VibeQuery): Promise<{ tracks: VibeTrack[]; m
   where.push('f.bpm > 0')
   where.push(`f.bpm_confidence >= ${push(q.minConfidence ?? 1.2)}`)
 
-  const sql = `select f.platform || ':' || f.native_id as ref, f.bpm, f.bpm_confidence, f.energy, f.brightness,
-                      t.title, t.artists
+  const sql = `select case when f.platform = 'local' then 'local:' || f.native_id
+                           else f.platform || ':' || f.native_id end as ref,
+                      f.bpm, f.bpm_confidence, f.energy, f.brightness,
+                      coalesce(t.title, f.title) as title,
+                      coalesce(t.artists, f.artists) as artists
                  from ${db.table} f
-                 join tracks t on t.platform = f.platform and t.native_id = f.native_id
+                 left join tracks t on t.platform = f.platform and t.native_id = f.native_id
                 where ${where.join(' and ')}
                 order by f.bpm_confidence desc, f.bpm desc`
   const rows = await db.conn.query<{
@@ -76,7 +79,8 @@ export async function pickByVibe(q: VibeQuery): Promise<{ tracks: VibeTrack[]; m
   }>(sql, params)
   const analyzedRow = await db.conn.query<{ n: number }>(`select count(*) as n from ${db.table}`)
   const analyzed = Number(analyzedRow[0]?.n ?? 0)
-  const artistsOf = (raw: string): string => {
+  const artistsOf = (raw: string | null): string => {
+    if (!raw) return '(未知)'
     try {
       const parsed = JSON.parse(raw) as unknown
       return Array.isArray(parsed) ? parsed.map(String).join(' / ') : String(parsed)
@@ -86,7 +90,7 @@ export async function pickByVibe(q: VibeQuery): Promise<{ tracks: VibeTrack[]; m
   }
   const tracks = rows.slice(0, q.limit).map((r) => ({
     ref: r.ref,
-    title: r.title,
+    title: r.title ?? '(未知)',
     artists: artistsOf(r.artists),
     bpm: Number(r.bpm),
     bpmConfidence: Number(r.bpm_confidence),
