@@ -26,6 +26,7 @@ import { createPlaylist, manipulateTracks, renamePlaylist, prepareDelete, confir
 import { fetchComments } from './comments.ts'
 import { personalFm, playRecord, topLists, topListTracks } from './discover.ts'
 import { analyzeTracks } from './audio-features.ts'
+import { parseBpm, pickByVibe } from './vibe.ts'
 import { jobItemsFor, MUSIC_DOMAIN, qualitySummary } from './jobs.ts'
 import { cancelJob, createJob, getJob, listJobs, resumeJob, runWorker, spawnWorker, statusLabel } from '../core/jobs.ts'
 import { addSource, listSources, loadEnabledSources, orphanScripts, removeSource, setSourceEnabled } from './lx/store.ts'
@@ -1676,6 +1677,70 @@ const analyzeCmd: Command = {
   },
 }
 
+
+const vibeCmd: Command = {
+  name: 'music vibe',
+  summary: '按 BPM / 能量 / 明亮度挑歌，可一键建成网易云歌单',
+  usage: 'astra music vibe [--bpm 120-180] [--energy high] [--bright mid] [--conf 1.2] [--limit 50] [--name <歌单名>]',
+  notes: [
+    '前提：先跑过 `music analyze`，只会有音频特征的曲目（没算过的不出现）',
+    '--bpm 支持 `120-180` / `>120` / `<90`；--energy 与 --bright 取 low|mid|high',
+    '默认只列候选；给 `--name` 会新建网易云歌单并把这些歌加进去',
+    '`--conf` 是 BPM 置信度门槛，默认 1.2（低于它的 BPM 不可信）',
+  ],
+  options: {
+    bpm: { type: 'string', description: 'BPM 条件，如 120-180 / >120 / <90', valueName: 'range' },
+    energy: { type: 'string', description: '能量档 low|mid|high', valueName: 'level' },
+    bright: { type: 'string', description: '明亮度档 low|mid|high', valueName: 'level' },
+    conf: { type: 'string', description: 'BPM 置信度门槛，默认 1.2', valueName: 'n' },
+    limit: { type: 'string', short: 'n', description: '最多几首，默认 50', valueName: 'n' },
+    name: { type: 'string', description: '给名字就新建网易云歌单并加歌', valueName: 'name' },
+  },
+  maxArgs: 0,
+  async run({ values }) {
+    const level = (v: unknown): 'low' | 'mid' | 'high' | undefined => {
+      if (v === undefined) return undefined
+      if (v === 'low' || v === 'mid' || v === 'high') return v
+      throw invalidInput('--energy / --bright 只接受 low|mid|high')
+    }
+    let range: { min?: number; max?: number } = {}
+    if (typeof values.bpm === 'string') {
+      try {
+        range = parseBpm(values.bpm)
+      } catch (error) {
+        invalidInput(error instanceof Error ? error.message : String(error))
+      }
+    }
+    const limit = intOf(values.limit, 50, 1, 500, 'limit')
+    const conf = values.conf === undefined ? 1.2 : Number(values.conf)
+    const picked = await pickByVibe({
+      bpmMin: range.min, bpmMax: range.max,
+      energy: level(values.energy), bright: level(values.bright),
+      minConfidence: Number.isFinite(conf) ? conf : 1.2, limit,
+    })
+    let created: { id: string; name: string; url: string } | undefined
+    if (typeof values.name === 'string' && picked.tracks.length > 0) {
+      created = await createPlaylist(values.name)
+      await manipulateTracks('add', created.id, picked.tracks.map((t) => t.ref.split(':')[1] as string))
+    }
+    return {
+      data: {
+        matched: picked.matched,
+        returned: picked.tracks.length,
+        analyzed: picked.analyzed,
+        truncated: picked.matched > picked.tracks.length,
+        playlist: created ?? null,
+        tracks: picked.tracks,
+      },
+      table: {
+        headers: ['BPM', 'conf', '能量', '歌名', '歌手'],
+        rows: picked.tracks.map((t) => [t.bpm, t.bpmConfidence, t.energy, t.title, t.artists]),
+      },
+      warnings: picked.analyzed < 100 ? [`只有 ${picked.analyzed} 首算过音频特征，结果覆盖不全`] : [],
+    }
+  },
+}
+
 export const musicCommands: Command[] = [
   get, search, info, batch, have, forget, templateCmd, lyricCmd,
   job, jobs, jobCancel, jobResume, worker,
@@ -1683,6 +1748,6 @@ export const musicCommands: Command[] = [
   subscribeAdd, subscribeList, subscribeSet, subscribeRemove, subscribeRun,
   sourceList, sourceAdd, sourceRemove, sourceToggle(true), sourceToggle(false), sourceTest,
   playlistCreate, playlistAdd, playlistRemove, playlistRename, playlistDelete, commentsCmd,
-  recentCmd, chartsCmd, fmCmd, analyzeCmd,
+  recentCmd, chartsCmd, fmCmd, analyzeCmd, vibeCmd,
   coversCmd, m3uCmd, retag,
 ]

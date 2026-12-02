@@ -1,3 +1,11 @@
+## 0.68.0
+
+- 新增 `music vibe`：按 BPM / 能量 / 明亮度从 `music.audio_feature` 挑歌
+  - `--bpm 120-180` / `>120` / `<90`，`--energy` `--bright` 取 low|mid|high，`--conf` 默认 1.2
+  - 默认只列候选（带 `analyzed` / `matched` / `truncated` 口径，覆盖不全时给 warning）
+  - `--name <歌单名>` 直接新建网易云歌单并把这些歌加进去（复用 playlist create/add）
+  - 占位符按方言生成（PG `$n` / SQLite `?`），不能写死 `?`
+
 ## 0.67.0
 
 - 新增 `music analyze`：算 BPM / 能量 / 动态范围 / 明亮度 / 节奏规整度并落库（幂等、可增量）
