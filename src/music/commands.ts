@@ -27,7 +27,7 @@ import { fetchComments } from './comments.ts'
 import { personalFm, playRecord, topLists, topListTracks } from './discover.ts'
 import { analyzeTracks, scanLocalFiles } from './audio-features.ts'
 import { parseBpm, pickByVibe } from './vibe.ts'
-import { tagFromDiscogs, tagTracks } from './tagging.ts'
+import { pruneLanguageGenres, tagFromDiscogs, tagFromMusicBrainz, tagTracks } from './tagging.ts'
 import { jobItemsFor, MUSIC_DOMAIN, qualitySummary } from './jobs.ts'
 import { cancelJob, createJob, getJob, listJobs, resumeJob, runWorker, spawnWorker, statusLabel } from '../core/jobs.ts'
 import { addSource, listSources, loadEnabledSources, orphanScripts, removeSource, setSourceEnabled } from './lx/store.ts'
@@ -1771,18 +1771,21 @@ const vibeCmd: Command = {
 const tagCmd: Command = {
   name: 'music tag',
   summary: '按元数据给曲目打标（语言 / 风格 / 年代 / 专辑类型），只落有依据的',
-  usage: 'astra music tag [--limit N] [--force] [--discogs]',
+  usage: 'astra music tag [--limit N] [--force] [--discogs] [--musicbrainz]',
   notes: [
     '规则打标：歌手/专辑/标题关键词 + 字符集判语言 + 专辑年份分档，method=rule',
     '命不中风格就不写 genre，不会硬塞 unknown 之外的东西',
     '幂等：默认跳过已打标的曲目，`--force` 重算',
     '目前只对曲库里已有的曲目生效（UGC/本地文件还没接）',
     '`--discogs` 额外按专辑查 Discogs 补 genre/style/label（认证后 60 次/分钟，会串行节流）',
+    '`--musicbrainz` 对 Discogs 没覆盖的专辑查 MusicBrainz 艺人级标签（1 请求/秒）',
+    '有 Discogs genre 的曲目会自动删掉语言推断出来的 genre（避免 genre=J-pop 变成所有日文歌）',
   ],
   options: {
     limit: { type: 'string', short: 'n', description: '最多打几首，默认全部', valueName: 'n' },
     force: { type: 'boolean', description: '已有标签也重算' },
     discogs: { type: 'boolean', description: '按专辑查 Discogs 补风格（需要 discogs.key）' },
+    musicbrainz: { type: 'boolean', description: 'Discogs 没覆盖的专辑用 MusicBrainz 兜底' },
   },
   maxArgs: 0,
   async run({ values }) {
@@ -1790,14 +1793,14 @@ const tagCmd: Command = {
     if (values.limit !== undefined) tracks = tracks.slice(0, intOf(values.limit, 50, 1, 100000, 'limit'))
     const result = await tagTracks(tracks, values.force === true)
     let discogs: Awaited<ReturnType<typeof tagFromDiscogs>> | null = null
-    if (values.discogs === true) {
-      discogs = await tagFromDiscogs(tracks)
-      for (const [value, count] of Object.entries(discogs)) void value, void count
-    }
+    if (values.discogs === true) discogs = await tagFromDiscogs(tracks)
+    let musicbrainz: Awaited<ReturnType<typeof tagFromMusicBrainz>> | null = null
+    if (values.musicbrainz === true) musicbrainz = await tagFromMusicBrainz(tracks)
+    const pruned = values.discogs === true ? await pruneLanguageGenres() : 0
     const rows = Object.entries(result.distribution).flatMap(([dim, values_]) =>
       Object.entries(values_).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([value, count]) => [dim, value, count] as [string, string, number]))
     return {
-      data: { scanned: result.scanned, tagged: result.tagged, skipped: result.skipped, distribution: result.distribution, discogs },
+      data: { scanned: result.scanned, tagged: result.tagged, skipped: result.skipped, distribution: result.distribution, discogs, musicbrainz, prunedLanguageGenres: pruned },
       table: { headers: ['维度', '取值', '曲目数'], rows },
     }
   },

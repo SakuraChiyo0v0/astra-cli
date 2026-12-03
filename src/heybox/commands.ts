@@ -377,10 +377,19 @@ function mapComment(c: Record<string, unknown>): { userId: number | null; text: 
 
 function requireLinkId(raw: string | undefined): string {
   const value = String(raw ?? '').trim()
-  const fromUrl = value.match(/link\/(\d+)/)?.[1]
-  const id = fromUrl ?? value
-  if (!/^\d+$/.test(id)) throw invalidInput('linkId 要是纯数字', '可以直接粘帖子 URL，会自动取末尾 id')
-  return id
+  // 数字 id：URL 末尾 / link_id=数字 / 裸数字
+  const numeric =
+    value.match(/link\/(\d+)/)?.[1] ??
+    value.match(/[?&]link_id=(\d+)/)?.[1] ??
+    (/^\d+$/.test(value) ? value : undefined)
+  if (numeric) return numeric
+  // 分享短链：hex link_id（web share 的 link_id / /app/bbs/link/<hex>），link/tree 接受可直接查
+  const hex =
+    value.match(/[?&]link_id=([0-9a-fA-F]{8,})/)?.[1] ??
+    value.match(/bbs\/link\/([0-9a-fA-F]{8,})/)?.[1] ??
+    (/^[0-9a-fA-F]{8,}$/.test(value) ? value : undefined)
+  if (hex) return hex
+  throw invalidInput('linkId 要是数字或分享短链', '可以粘帖子 URL / 分享链接，会自动取 link_id')
 }
 
 function cleanText(input: string): string {

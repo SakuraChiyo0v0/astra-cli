@@ -10,6 +10,7 @@
  */
 import { openDatabase } from '../core/db/index.ts'
 import { loadCreds, pickBest, searchRelease } from './discogs.ts'
+import { lookupArtistGenres } from './musicbrainz.ts'
 import type { Conn } from '../core/db/adapter.ts'
 import type { LibraryTrack } from './library.ts'
 
@@ -218,4 +219,78 @@ export async function tagFromDiscogs(tracks: LibraryTrack[], signal?: AbortSigna
     }
   }
   return summary
+}
+
+
+export interface MbSummary { albums: number; matched: number; tagsWritten: number; sample: string[] }
+
+/**
+ * MusicBrainz 兜底：只对「Discogs 没给出 genre」的专辑查艺人级标签。
+ * 写 genre（MB genres）与 style（MB tags），confidence 固定 0.6、method=musicbrainz。
+ */
+export async function tagFromMusicBrainz(tracks: LibraryTrack[], signal?: AbortSignal): Promise<MbSummary> {
+  const db = await openTagDb()
+  const coveredRows = await db.conn.query<{ native_id: string }>(
+    `select distinct native_id from ${db.table} where dimension='genre' and method='discogs'`,
+  )
+  const covered = new Set(coveredRows.map((r) => r.native_id))
+  const byAlbum = new Map<string, LibraryTrack[]>()
+  for (const t of tracks) {
+    if (t.platform !== 'wy' || !t.album) continue
+    if (covered.has(t.id)) continue
+    const key = `${t.artists[0] ?? ''}|||${t.album}`
+    const list = byAlbum.get(key) ?? []
+    list.push(t)
+    byAlbum.set(key, list)
+  }
+  const now = new Date().toISOString()
+  const summary: MbSummary = { albums: byAlbum.size, matched: 0, tagsWritten: 0, sample: [] }
+  for (const [, group] of byAlbum) {
+    const first = group[0] as LibraryTrack
+    const artist = first.artists[0] ?? ''
+    const album = first.album as string
+    let found
+    try {
+      found = await lookupArtistGenres(artist, album, signal)
+    } catch {
+      continue
+    }
+    if (!found) {
+      if (summary.sample.length < 8) summary.sample.push(`${artist} - ${album}`)
+      continue
+    }
+    summary.matched++
+    const rows: TagRow[] = [
+      ...found.genres.map((g) => ({ dimension: 'genre', value: g, confidence: 0.6, method: 'musicbrainz' })),
+      ...found.tags.map((g) => ({ dimension: 'style', value: g, confidence: 0.6, method: 'musicbrainz' })),
+    ]
+    for (const track of group) {
+      for (const tag of rows) {
+        await db.conn.exec(
+          `insert into ${db.table} (platform, native_id, dimension, value, confidence, method, computed_at)
+           values (${db.dialectName === 'postgres' ? '$1,$2,$3,$4,$5,$6,$7' : '?,?,?,?,?,?,?'})
+           on conflict (platform, native_id, dimension, value) do update set
+             confidence = excluded.confidence, method = excluded.method, computed_at = excluded.computed_at`,
+          [track.platform, track.id, tag.dimension, tag.value, tag.confidence, tag.method, now],
+        )
+        summary.tagsWritten++
+      }
+    }
+  }
+  return summary
+}
+
+/**
+ * 有 Discogs genre 的曲目，把「按语言推出来的 genre」删掉。
+ * 理由：rule 的 J-pop/K-pop 本质是语言判断，Discogs 的才是风格事实；两套并存会让 genre=J-pop 变成「所有日文歌」。
+ */
+export async function pruneLanguageGenres(): Promise<number> {
+  const db = await openTagDb()
+  const sql = `delete from ${db.table}
+                where dimension='genre' and method='rule'
+                  and exists (select 1 from ${db.table} d
+                               where d.platform = ${db.table}.platform
+                                 and d.native_id = ${db.table}.native_id
+                                 and d.dimension='genre' and d.method='discogs')`
+  return db.conn.exec(sql)
 }
