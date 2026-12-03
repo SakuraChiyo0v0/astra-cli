@@ -1,3 +1,18 @@
+## 0.74.0
+
+- `music liked` 修限流：批量点红心不再连打请求
+  - 已是目标状态的曲目直接跳过（不再发请求，86 首里常有一半已红心）
+  - 每首之间 900ms 间隔；失败重试 3 次、退避 2.5s/5s
+  - 返回新增 skippedCount / rateLimitedCount，方便判断是不是被限流
+  实测：一次点 86 首时 30 首被 405 挡掉，改成逐首节流后全部成功。
+
+## 0.73.0
+
+- `music tag --musicbrainz`：对 Discogs 没覆盖的专辑查 MusicBrainz 艺人级 genres/tags（0.6 置信度）
+- 有 Discogs genre 的曲目自动删除「语言推断出来的 genre」：J-pop/K-pop 原本等于「日文/韩文曲目」，
+  与 Discogs 的真实风格并存会污染查询
+- MB 走代理（直连 503），限速 1 请求/秒，专辑去重后每张 2 次请求
+
 ## 0.72.0
 
 - `music tag --discogs`：用 Discogs 给出版音乐补 genre / style / label / release_year

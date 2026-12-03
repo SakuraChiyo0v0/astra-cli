@@ -107,6 +107,8 @@ export function prepareLike(action: 'like' | 'unlike', tracks: PendingLike['titl
 }
 
 export interface ApplyResult {
+  skippedCount?: number
+  rateLimitedCount?: number
   action: 'like' | 'unlike'
   changed: { id: string; title: string; ok: boolean; error: string | null }[]
   changedCount: number
@@ -132,17 +134,37 @@ export async function applyLike(token: string, session: Session, signal?: AbortS
 
   const flag = pending.action === 'like' ? 'true' : 'false'
   const changed: ApplyResult['changed'] = []
+  let skipped = 0
+  let rateLimited = 0
+  let first = true
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
   for (const id of pending.trackIds) {
     if (signal?.aborted) throw new AstraError('CANCELLED', '已取消', { exitCode: 130 })
-    const title = pending.titles.find((t) => t.id === id)?.title ?? id
-    try {
-      const body = await weapiPost<{ code?: number; message?: string; playlistId?: number }>('/weapi/song/like', { trackId: Number(id), like: flag, time: 0 }, session, signal)
-      const ok = (body.code ?? 200) === 200
-      changed.push({ id, title, ok, error: ok ? null : (body.message ?? `code=${String(body.code)}`) })
-    } catch (err) {
-      // 单首失败不中断整批，但如实记下来
-      changed.push({ id, title, ok: false, error: (err as Error).message.slice(0, 160) })
+    const entry = pending.titles.find((t) => t.id === id)
+    const title = entry?.title ?? id
+    // 已经是目标状态就不发请求（86 首里常常一半已红心，省一半配额也省限流）
+    if (pending.action === 'like' && entry?.currentlyLiked) {
+      skipped++
+      continue
     }
+    // 实测：连打几十次会回 405「操作频繁」，所以每首之间留间隔，失败按 405 退避重试
+    if (!first) await sleep(900)
+    first = false
+    let ok = false
+    let lastError: string | null = null
+    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+      if (attempt > 0) await sleep(2500 * attempt)
+      try {
+        const body = await weapiPost<{ code?: number; message?: string; playlistId?: number }>('/weapi/song/like', { trackId: Number(id), like: flag, time: 0 }, session, signal)
+        ok = (body.code ?? 200) === 200
+        if (!ok) lastError = body.message ?? `code=${String(body.code)}`
+      } catch (err) {
+        lastError = (err as Error).message.slice(0, 160)
+        if (/40[05]/.test(lastError)) rateLimited++
+      }
+    }
+    changed.push({ id, title, ok, error: ok ? null : lastError })
   }
   clearPending()
   const failed = changed.filter((c) => !c.ok)
@@ -151,5 +173,7 @@ export async function applyLike(token: string, session: Session, signal?: AbortS
     changed,
     changedCount: changed.length - failed.length,
     failedCount: failed.length,
+    skippedCount: skipped,
+    rateLimitedCount: rateLimited,
   }
 }
