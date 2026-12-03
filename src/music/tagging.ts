@@ -9,6 +9,7 @@
  * 后面想加 LLM 或音频推断，就往同一个表里按 dimension 追加，method 区分来源。
  */
 import { openDatabase } from '../core/db/index.ts'
+import { loadCreds, pickBest, searchRelease } from './discogs.ts'
 import type { Conn } from '../core/db/adapter.ts'
 import type { LibraryTrack } from './library.ts'
 
@@ -157,4 +158,64 @@ export async function tagTracks(tracks: LibraryTrack[], force = false): Promise<
     tagged++
   }
   return { scanned: tracks.length, tagged, skipped, distribution }
+}
+
+
+export interface DiscogsSummary {
+  albums: number
+  matched: number
+  tagsWritten: number
+  unmatchedSample: string[]
+}
+
+/**
+ * 用 Discogs 给「出版音乐」补风格：按专辑去重后各查一次，命中才写。
+ * 只处理平台为 wy 的曲目（UGC/本地文件没有可靠的艺人+专辑名）。
+ */
+export async function tagFromDiscogs(tracks: LibraryTrack[], signal?: AbortSignal): Promise<DiscogsSummary> {
+  const creds = loadCreds()
+  if (!creds) throw new Error('没有 Discogs 凭据：把 key/secret 写到 <ASTRA_HOME>/discogs.key（600）')
+  const db = await openTagDb()
+  const byAlbum = new Map<string, LibraryTrack[]>()
+  for (const t of tracks) {
+    if (t.platform !== 'wy' || !t.album) continue
+    const key = `${t.artists[0] ?? ''}|||${t.album}`
+    const list = byAlbum.get(key) ?? []
+    list.push(t)
+    byAlbum.set(key, list)
+  }
+  const now = new Date().toISOString()
+  const summary: DiscogsSummary = { albums: byAlbum.size, matched: 0, tagsWritten: 0, unmatchedSample: [] }
+
+  for (const [key, group] of byAlbum) {
+    const first = group[0] as LibraryTrack
+    const artist = first.artists[0] ?? ''
+    const album = first.album as string
+    const candidates = await searchRelease(creds, artist, album, signal)
+    const best = pickBest(candidates, artist, album, first.albumYear ?? null)
+    if (!best) {
+      if (summary.unmatchedSample.length < 8) summary.unmatchedSample.push(`${artist} - ${album}`)
+      continue
+    }
+    summary.matched++
+    const rows: TagRow[] = []
+    for (const g of best.release.genres) rows.push({ dimension: 'genre', value: g, confidence: Math.min(0.95, best.score * 0.9), method: 'discogs' })
+    for (const st of best.release.styles) rows.push({ dimension: 'style', value: st, confidence: Math.min(0.95, best.score * 0.9), method: 'discogs' })
+    for (const lb of best.release.labels.slice(0, 2)) rows.push({ dimension: 'label', value: lb, confidence: 0.9, method: 'discogs' })
+    if (best.release.year) rows.push({ dimension: 'release_year', value: String(best.release.year), confidence: 0.9, method: 'discogs' })
+
+    for (const track of group) {
+      for (const tag of rows) {
+        await db.conn.exec(
+          `insert into ${db.table} (platform, native_id, dimension, value, confidence, method, computed_at)
+           values (${db.dialectName === 'postgres' ? '$1,$2,$3,$4,$5,$6,$7' : '?,?,?,?,?,?,?'})
+           on conflict (platform, native_id, dimension, value) do update set
+             confidence = excluded.confidence, method = excluded.method, computed_at = excluded.computed_at`,
+          [track.platform, track.id, tag.dimension, tag.value, tag.confidence, tag.method, now],
+        )
+        summary.tagsWritten++
+      }
+    }
+  }
+  return summary
 }

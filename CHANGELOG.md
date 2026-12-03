@@ -1,3 +1,11 @@
+## 0.72.0
+
+- `music tag --discogs`：用 Discogs 给出版音乐补 genre / style / label / release_year
+  - 认证支持 Personal Token（Authorization: Discogs token=…）与两腿 key/secret，都不进日志
+  - 按「艺人+专辑」去重后逐张查（认证 60 次/分钟 → 串行 1.05s 节流），484 首 ≈ 304 张专辑
+  - Discogs 搜索模糊，必须校验：专辑名相似度 0.6 权重、艺人 0.25、年份 ±1 年 0.15，低于 0.6 丢弃
+  - 结果写 music.tag，method=discogs；与我们自己的规则并存，冲突时可判断来源
+
 ## 0.71.0
 
 - 新增 `music tag`：按元数据打标（language / genre / era / kind），写 music.tag 表
