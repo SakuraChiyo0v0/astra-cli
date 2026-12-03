@@ -27,6 +27,7 @@ import { fetchComments } from './comments.ts'
 import { personalFm, playRecord, topLists, topListTracks } from './discover.ts'
 import { analyzeTracks, scanLocalFiles } from './audio-features.ts'
 import { parseBpm, pickByVibe } from './vibe.ts'
+import { tagTracks } from './tagging.ts'
 import { jobItemsFor, MUSIC_DOMAIN, qualitySummary } from './jobs.ts'
 import { cancelJob, createJob, getJob, listJobs, resumeJob, runWorker, spawnWorker, statusLabel } from '../core/jobs.ts'
 import { addSource, listSources, loadEnabledSources, orphanScripts, removeSource, setSourceEnabled } from './lx/store.ts'
@@ -1766,6 +1767,35 @@ const vibeCmd: Command = {
   },
 }
 
+
+const tagCmd: Command = {
+  name: 'music tag',
+  summary: '按元数据给曲目打标（语言 / 风格 / 年代 / 专辑类型），只落有依据的',
+  usage: 'astra music tag [--limit N] [--force]',
+  notes: [
+    '规则打标：歌手/专辑/标题关键词 + 字符集判语言 + 专辑年份分档，method=rule',
+    '命不中风格就不写 genre，不会硬塞 unknown 之外的东西',
+    '幂等：默认跳过已打标的曲目，`--force` 重算',
+    '目前只对曲库里已有的曲目生效（UGC/本地文件还没接）',
+  ],
+  options: {
+    limit: { type: 'string', short: 'n', description: '最多打几首，默认全部', valueName: 'n' },
+    force: { type: 'boolean', description: '已有标签也重算' },
+  },
+  maxArgs: 0,
+  async run({ values }) {
+    let tracks = await allTracks()
+    if (values.limit !== undefined) tracks = tracks.slice(0, intOf(values.limit, 50, 1, 100000, 'limit'))
+    const result = await tagTracks(tracks, values.force === true)
+    const rows = Object.entries(result.distribution).flatMap(([dim, values_]) =>
+      Object.entries(values_).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([value, count]) => [dim, value, count] as [string, string, number]))
+    return {
+      data: { scanned: result.scanned, tagged: result.tagged, skipped: result.skipped, distribution: result.distribution },
+      table: { headers: ['维度', '取值', '曲目数'], rows },
+    }
+  },
+}
+
 export const musicCommands: Command[] = [
   get, search, info, batch, have, forget, templateCmd, lyricCmd,
   job, jobs, jobCancel, jobResume, worker,
@@ -1773,6 +1803,6 @@ export const musicCommands: Command[] = [
   subscribeAdd, subscribeList, subscribeSet, subscribeRemove, subscribeRun,
   sourceList, sourceAdd, sourceRemove, sourceToggle(true), sourceToggle(false), sourceTest,
   playlistCreate, playlistAdd, playlistRemove, playlistRename, playlistDelete, commentsCmd,
-  recentCmd, chartsCmd, fmCmd, analyzeCmd, vibeCmd,
+  recentCmd, chartsCmd, fmCmd, analyzeCmd, vibeCmd, tagCmd,
   coversCmd, m3uCmd, retag,
 ]

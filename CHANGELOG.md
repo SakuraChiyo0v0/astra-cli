@@ -1,3 +1,10 @@
+## 0.71.0
+
+- 新增 `music tag`：按元数据打标（language / genre / era / kind），写 music.tag 表
+  - language 走字符集（谚文/假名/汉字/拉丁），genre 走歌手+专辑+标题关键词规则
+  - 命不中就不写 genre，不硬塞；每条带 confidence 与 method=rule
+  - 幂等，默认跳过已打标曲目，`--force` 重算
+
 ## 0.70.0
 
 - `music vibe --m3u <路径>`：把挑出来的歌写成 M3U8（含本地文件，网易云歌单装不下 local 曲目）
