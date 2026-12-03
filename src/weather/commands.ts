@@ -79,6 +79,7 @@ const command: Command = {
     lat: { type: 'string', description: '纬度（配合 --lon）', valueName: '度' },
     lon: { type: 'string', description: '经度（配合 --lat）', valueName: '度' },
     days: { type: 'string', description: '看几天（1–7，默认 2）', valueName: 'n' },
+    hourly: { type: 'boolean', description: '附带未来 24 小时逐时（降水概率/温度）' },
   },
   notes: [
     '位置优先级：--lat/--lon > --city > 默认（南京建邺）。',
@@ -105,13 +106,15 @@ const command: Command = {
       label = `${a},${b}`
     }
     const days = Math.min(7, Math.max(1, Number(ctx.values.days ?? 2) || 2))
+    // 逐时窗口要跨到明天，否则深夜只剩几个小时
+    const fd = ctx.values.hourly === true ? Math.max(2, days) : days
 
     const u =
       `${API}?latitude=${lat}&longitude=${lon}` +
       '&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_direction_10m' +
       '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset' +
       '&hourly=precipitation_probability,temperature_2m' +
-      `&timezone=${TZ}&forecast_days=${days}`
+      `&timezone=${TZ}&forecast_days=${fd}`
     const d = await getJson(u)
 
     let aqi: number | null = null
@@ -149,7 +152,21 @@ const command: Command = {
       aqiLabel: aqiLabel(aqi),
     }
 
-    const data = { city: label, lat, lon, updatedAt: cur.time ?? null, now, days: list }
+    let hours: any[] | undefined
+    if (ctx.values.hourly === true) {
+      const times: string[] = d.hourly?.time ?? []
+      const pops: any[] = d.hourly?.precipitation_probability ?? []
+      const temps: any[] = d.hourly?.temperature_2m ?? []
+      const nowKey = String(cur.time ?? '').slice(0, 13)
+      const start = Math.max(0, times.findIndex((t) => t.slice(0, 13) >= nowKey))
+      hours = times.slice(start, start + 24).map((t, i) => {
+        const k = start + i
+        return { time: t, temp: temps[k] ?? null, rainProb: pops[k] ?? null }
+      })
+    }
+
+    const data: any = { city: label, lat, lon, updatedAt: cur.time ?? null, now, days: list }
+    if (hours) data.hours = hours
     return {
       ...okResult(data, []),
       table: {
