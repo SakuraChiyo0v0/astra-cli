@@ -1,0 +1,168 @@
+/**
+ * `astra xianyu`：查闲鱼消息统计（只读）。
+ *
+ *   xianyu stats [--days 30]        总量/我发/对方发/时间跨度
+ *   xianyu sessions [--limit 20] [--q 素材] [--days 30]
+ *   xianyu messages [--session 123] [--q 关键词] [--limit 20]
+ *   xianyu monthly [--months 12]
+ *   xianyu sync [--pages 2]         调采集脚本（只读，不发送）
+ *
+ * 采集在 Python 侧（`/opt/data/scripts/xianyu_collect.py`）：需要 WS、等 /s/vulcan、
+ * 限速 1.2s/会话，这些都是脚本里做好的，CLI 只负责读库与触发。
+ */
+import { spawn } from 'node:child_process'
+import type { Command, CommandResult } from '../core/command.ts'
+import { invalidInput } from '../core/errors.ts'
+import { okResult } from '../core/output.ts'
+import { listMessages, listSessions, monthly, openXianyuDb, stats } from './db.ts'
+
+function num(v: unknown, fallback: number): number {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : fallback
+}
+
+const statsCmd: Command = {
+  name: 'xianyu stats',
+  summary: '闲鱼消息总量统计',
+  usage: 'astra xianyu stats [--days 30]',
+  options: {
+    days: { type: 'string', description: '统计最近几天（0=全部，默认 30）', valueName: 'n' },
+  },
+  notes: ['只统计已采集到的消息；采集由 xianyu sync 或 cron 完成。'],
+  run: async (ctx): Promise<CommandResult> => {
+    const days = Math.max(0, num(ctx.values.days ?? 30, 30))
+    const db = await openXianyuDb()
+    try {
+      const s = await stats(db, days)
+      return okResult(s, [])
+    } finally {
+      await db.conn.close()
+    }
+  },
+}
+
+const sessionsCmd: Command = {
+  name: 'xianyu sessions',
+  summary: '会话列表（按最近消息倒序）',
+  usage: 'astra xianyu sessions [--limit 20] [--q 关键词] [--days 30]',
+  options: {
+    limit: { type: 'string', description: '返回条数（默认 20）', valueName: 'n' },
+    q: { type: 'string', description: '按对方昵称/最近消息过滤', valueName: 'kw' },
+    days: { type: 'string', description: '只看最近 N 天有消息的会话', valueName: 'n' },
+  },
+  run: async (ctx): Promise<CommandResult> => {
+    const limit = Math.min(500, Math.max(1, num(ctx.values.limit ?? 20, 20)))
+    const days = ctx.values.days === undefined ? undefined : num(ctx.values.days, 0)
+    const db = await openXianyuDb()
+    try {
+      const rows = await listSessions(db, { limit, q: ctx.values.q as string | undefined, days })
+      return {
+        ...okResult({ count: rows.length, sessions: rows }, []),
+        table: {
+          headers: ['对方', '消息数', '最近', '摘要'],
+          rows: rows.map((r) => [
+            r.peerName || r.peerId || r.sessionId,
+            String(r.messages),
+            r.lastMsgAt ? r.lastMsgAt.slice(0, 16) : '—',
+            (r.summary ?? '').slice(0, 30),
+          ]),
+        },
+      }
+    } finally {
+      await db.conn.close()
+    }
+  },
+}
+
+const messagesCmd: Command = {
+  name: 'xianyu messages',
+  summary: '消息列表（可按会话或关键词过滤）',
+  usage: 'astra xianyu messages [--session cid] [--q 关键词] [--limit 20]',
+  options: {
+    session: { type: 'string', description: '会话 id（cid）', valueName: 'cid' },
+    q: { type: 'string', description: '正文关键词', valueName: 'kw' },
+    limit: { type: 'string', description: '返回条数（默认 20）', valueName: 'n' },
+  },
+  run: async (ctx): Promise<CommandResult> => {
+    const limit = Math.min(500, Math.max(1, num(ctx.values.limit ?? 20, 20)))
+    const db = await openXianyuDb()
+    try {
+      const rows = await listMessages(db, {
+        limit,
+        sessionId: ctx.values.session as string | undefined,
+        q: ctx.values.q as string | undefined,
+      })
+      return {
+        ...okResult({ count: rows.length, messages: rows }, []),
+        table: {
+          headers: ['时间', '方向', '正文'],
+          rows: rows.map((r) => [
+            r.createdAt ? r.createdAt.slice(0, 16).replace('T', ' ') : '—',
+            r.fromMe ? '我' : (r.senderName ?? '对方'),
+            r.text.slice(0, 40),
+          ]),
+        },
+      }
+    } finally {
+      await db.conn.close()
+    }
+  },
+}
+
+const monthlyCmd: Command = {
+  name: 'xianyu monthly',
+  summary: '按月消息量（给趋势图用）',
+  usage: 'astra xianyu monthly [--months 12]',
+  options: {
+    months: { type: 'string', description: '最近几个月（默认 12）', valueName: 'n' },
+  },
+  run: async (ctx): Promise<CommandResult> => {
+    const months = Math.min(60, Math.max(1, num(ctx.values.months ?? 12, 12)))
+    const db = await openXianyuDb()
+    try {
+      const rows = await monthly(db, months)
+      return {
+        ...okResult({ months, series: rows }, []),
+        table: {
+          headers: ['月份', '消息', '我发'],
+          rows: rows.map((r) => [r.month, String(r.messages), String(r.fromMe)]),
+        },
+      }
+    } finally {
+      await db.conn.close()
+    }
+  },
+}
+
+const syncCmd: Command = {
+  name: 'xianyu sync',
+  summary: '触发一次采集（只读，限速）',
+  usage: 'astra xianyu sync [--pages 2]',
+  options: {
+    pages: { type: 'string', description: '每会话最多翻几页（默认 2）', valueName: 'n' },
+  },
+  notes: [
+    '调用 /opt/data/scripts/xianyu_collect.py（需要 secrets/xianyu.json）。',
+    '全部会话约 195 个，一次全量约 10 分钟；日常增量用 cron 即可。',
+    '只读：不发送消息、不擦亮、不下架。',
+  ],
+  run: async (ctx): Promise<CommandResult> => {
+    const pages = Math.min(20, Math.max(1, num(ctx.values.pages ?? 2, 2)))
+    const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn('/opt/data/venvs/miio/bin/python',
+        ['/opt/data/scripts/xianyu_collect.py', '--pages', String(pages)],
+        { env: { ...process.env, PYTHONWARNINGS: 'ignore' } })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (d) => { stdout += String(d) })
+      child.stderr.on('data', (d) => { stderr += String(d) })
+      child.on('close', (code) => resolve({ code, stdout, stderr }))
+    })
+    if (out.code !== 0) throw invalidInput(`采集失败（exit ${out.code}）：${out.stderr.slice(-300)}`)
+    const line = out.stdout.trim().split('\n').filter((l) => l.trim().startsWith('{')).pop()
+    if (!line) throw invalidInput(`采集没有返回结果：${out.stderr.slice(-300)}`)
+    return okResult(JSON.parse(line), [])
+  },
+}
+
+export const xianyuCommands: Command[] = [statsCmd, sessionsCmd, messagesCmd, monthlyCmd, syncCmd]
