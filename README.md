@@ -141,6 +141,22 @@ astra steam doctor                            # 网络 / 代理 / 凭据自检
 补名字和价格要查 `store.steampowered.com`，那个域名必须走代理。
 `steamcommunity.com`（库存）也走代理 —— 库存接口对共享代理 IP 限流很严，会 429。
 
+### 闲鱼
+
+只读采集自己的闲鱼消息（会话 / 消息 / 按月趋势），不做发消息、擦亮、下架这类写操作。
+
+```sh
+astra xianyu sync                          # 触发一次采集（限速，约 195 个会话 10 分钟）
+astra xianyu sync --pages 3                # 每个会话多翻几页
+astra xianyu stats --days 7                # 最近 7 天消息总量
+astra xianyu sessions --limit 20 --q 相机   # 会话列表，可按昵称/最近消息过滤
+astra xianyu messages --session <cid>       # 某会话的消息
+astra xianyu monthly --months 12           # 按月消息量（给趋势图用）
+```
+
+采集需要 `secrets/xianyu.json`（cookie），实现是 `/opt/data/scripts/xianyu_collect.py`；
+日常增量交给 cron，不需要手动跑。数据落在 PG 的 `xianyu.*` schema。
+
 ## 输出约定
 
 stdout 只有一个 JSON，进度和诊断走 stderr：

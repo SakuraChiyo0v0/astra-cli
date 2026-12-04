@@ -1,3 +1,10 @@
+## 0.75.0
+
+- 新增 `xianyu` 域：闲鱼消息只读采集与分析（`stats` / `sessions` / `messages` / `monthly` / `sync`）
+  - `sync` 调 `/opt/data/scripts/xianyu_collect.py`，限速、只读，不发送/不擦亮/不下架
+  - 数据落 PG `xianyu.*`；`monthly` 直接给趋势图用
+  - README 补「闲鱼」小节；此前只有代码没有文档
+
 ## 0.74.0
 
 - `music liked` 修限流：批量点红心不再连打请求
