@@ -160,3 +160,77 @@ export async function monthly(db: Database, months: number): Promise<Array<{ mon
     fromMe: Number(r.from_me ?? 0),
   }))
 }
+
+export interface XianyuItemRow {
+  itemId: string
+  title: string | null
+  price: number | null
+  sellerId: string | null
+  category: string | null
+  status: number | null
+  images: string[]
+  fetchedAt: string | null
+}
+
+function rowToItem(r: Record<string, unknown>): XianyuItemRow {
+  let images: string[] = []
+  try {
+    const v = r.images
+    images = Array.isArray(v) ? (v as string[]) : typeof v === 'string' ? JSON.parse(v) : []
+  } catch {
+    images = []
+  }
+  return {
+    itemId: String(r.item_id ?? ''),
+    title: (r.title as string | null) ?? null,
+    price: r.price === null || r.price === undefined ? null : Number(r.price),
+    sellerId: (r.seller_id as string | null) ?? null,
+    category: (r.category as string | null) ?? null,
+    status: r.status === null || r.status === undefined ? null : Number(r.status),
+    images,
+    fetchedAt: r.fetched_at ? String(r.fetched_at) : null,
+  }
+}
+
+/** 列表：按分类/关键词过滤，按价格或时间排序。 */
+export async function listItems(
+  db: Database,
+  opts: { limit: number; category?: string; q?: string },
+): Promise<XianyuItemRow[]> {
+  const conds: string[] = []
+  const params: unknown[] = []
+  if (opts.category) {
+    params.push(opts.category)
+    conds.push(`category = ${p(db, params.length)}`)
+  }
+  if (opts.q) {
+    params.push(`%${opts.q}%`)
+    conds.push(`title ilike ${p(db, params.length)}`)
+  }
+  params.push(opts.limit)
+  const where = conds.length ? `where ${conds.join(' and ')}` : ''
+  const rows = await db.conn.query<Record<string, unknown>>(
+    `select item_id, title, price, seller_id, category, status, images, fetched_at
+       from ${SCHEMA}.item ${where}
+      order by price desc nulls last, fetched_at desc
+      limit ${p(db, params.length)}`,
+    params,
+  )
+  return rows.map(rowToItem)
+}
+
+/** 单个商品，含原始 JSON（详情页字段都在里面）。 */
+export async function itemDetail(db: Database, itemId: string): Promise<(XianyuItemRow & { raw: unknown }) | null> {
+  const rows = await db.conn.query<Record<string, unknown>>(
+    `select item_id, title, price, seller_id, category, status, images, fetched_at, raw
+       from ${SCHEMA}.item where item_id = ${p(db, 1)}`,
+    [itemId],
+  )
+  if (!rows[0]) return null
+  const row = rowToItem(rows[0])
+  let raw: unknown = rows[0].raw
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw) } catch { /* 保留原串 */ }
+  }
+  return { ...row, raw }
+}

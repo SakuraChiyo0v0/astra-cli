@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process'
 import type { Command, CommandResult } from '../core/command.ts'
 import { invalidInput } from '../core/errors.ts'
 import { okResult } from '../core/output.ts'
-import { listMessages, listSessions, monthly, openXianyuDb, stats } from './db.ts'
+import { itemDetail, listItems, listMessages, listSessions, monthly, openXianyuDb, stats } from './db.ts'
 
 function num(v: unknown, fallback: number): number {
   const n = Number(v)
@@ -165,4 +165,60 @@ const syncCmd: Command = {
   },
 }
 
-export const xianyuCommands: Command[] = [statsCmd, sessionsCmd, messagesCmd, monthlyCmd, syncCmd]
+const itemsCmd: Command = {
+  name: 'xianyu items',
+  summary: '商品列表（按价格倒序，可按分类/关键词过滤）',
+  usage: 'astra xianyu items [--category avatar|asset|other|deleted] [--q 关键词] [--limit 20]',
+  options: {
+    category: { type: 'string', description: '分类：avatar / asset / other / deleted', valueName: 'c' },
+    q: { type: 'string', description: '标题关键词', valueName: 'kw' },
+    limit: { type: 'string', description: '返回条数（默认 20）', valueName: 'n' },
+  },
+  run: async (ctx): Promise<CommandResult> => {
+    const limit = Math.min(500, Math.max(1, num(ctx.values.limit ?? 20, 20)))
+    const db = await openXianyuDb()
+    try {
+      const rows = await listItems(db, {
+        limit,
+        category: ctx.values.category as string | undefined,
+        q: ctx.values.q as string | undefined,
+      })
+      return {
+        ...okResult({ count: rows.length, items: rows }, []),
+        table: {
+          headers: ['商品', '价格', '分类', '状态'],
+          rows: rows.map((r) => [
+            (r.title ?? r.itemId).slice(0, 30),
+            r.price == null ? '—' : String(r.price),
+            r.category ?? '—',
+            r.status == null ? '—' : String(r.status),
+          ]),
+        },
+      }
+    } finally {
+      await db.conn.close()
+    }
+  },
+}
+
+const itemCmd: Command = {
+  name: 'xianyu item',
+  summary: '单个商品详情（标题/价格/图片/卖家，含原始字段）',
+  usage: 'astra xianyu item <itemId>',
+  minArgs: 1,
+  maxArgs: 1,
+  run: async (ctx): Promise<CommandResult> => {
+    const itemId = String(ctx.positionals[0] ?? '').trim()
+    if (!itemId) throw invalidInput('给一个商品 id，例如 astra xianyu item 864746651590')
+    const db = await openXianyuDb()
+    try {
+      const row = await itemDetail(db, itemId)
+      if (!row) throw invalidInput(`库里没有 ${itemId}；先跑 scripts/xianyu_items.py 补全`)
+      return okResult(row as unknown as Record<string, unknown>, [])
+    } finally {
+      await db.conn.close()
+    }
+  },
+}
+
+export const xianyuCommands: Command[] = [statsCmd, sessionsCmd, messagesCmd, monthlyCmd, syncCmd, itemsCmd, itemCmd]
