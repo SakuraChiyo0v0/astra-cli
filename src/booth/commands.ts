@@ -188,4 +188,58 @@ const searchCmd: Command = {
   },
 }
 
-export const boothCommands: Command[] = [itemCmd, searchCmd]
+/** 店铺页把商品数据塞在 `data-item="{...}"` 属性里（HTML 实体转义），直接解析。 */
+function parseShopItems(html: string): Array<{ id: number; name: string; price: number | null; adult: boolean; vrchat: boolean }> {
+  const out: Array<{ id: number; name: string; price: number | null; adult: boolean; vrchat: boolean }> = []
+  const re = /data-item="([^"]+)"/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(html))) {
+    try {
+      const j = JSON.parse(decodeEntities(m[1]!)) as Record<string, unknown>
+      const id = Number(j.id)
+      if (!Number.isFinite(id) || !j.name) continue
+      out.push({
+        id,
+        name: String(j.name),
+        price: j.price === null || j.price === undefined ? null : Number(j.price),
+        adult: j.is_adult === true,
+        vrchat: j.is_vrchat === true,
+      })
+    } catch {
+      // 单个卡片解析失败不影响其他
+    }
+  }
+  return out
+}
+
+const shopCmd: Command = {
+  name: 'booth shop',
+  summary: '店铺在售商品（子域名或店铺链接）',
+  usage: 'astra booth shop <subdomain|链接> [--page 1]',
+  minArgs: 1,
+  maxArgs: 2,
+  options: { page: { type: 'string', description: '页码（默认 1）', valueName: 'n' } },
+  run: async (ctx): Promise<CommandResult> => {
+    const raw = ctx.positionals[0]!.trim()
+    const m = raw.match(/^https?:\/\/([a-z0-9-]+)\.booth\.pm/i) ?? raw.match(/^([a-z0-9-]+)$/i)
+    const sub = m?.[1]
+    if (!sub) throw invalidInput(`给店铺子域名或链接，例如 astra booth shop dolosart`)
+    const page = Math.max(1, Number(ctx.values.page ?? 1) || 1)
+    const res = await httpRequest(`https://${sub}.booth.pm/items?page=${page}`, {
+      headers: { 'User-Agent': UA, 'Accept-Language': 'ja,en;q=0.8' },
+      timeoutMs: 25_000,
+    })
+    if (res.status === 404) throw invalidInput(`没有这个店铺：${sub}`)
+    if (!res.ok) throw invalidInput(`店铺页返回 ${res.status}`)
+    const items = parseShopItems(await res.text())
+    return {
+      ...okResult({ shop: sub, page, count: items.length, items }, []),
+      table: {
+        headers: ['商品', '价格', 'VRChat'],
+        rows: items.map((i) => [i.name.slice(0, 40), i.price == null ? '—' : `¥${i.price}`, i.vrchat ? '是' : '—']),
+      },
+    }
+  },
+}
+
+export const boothCommands: Command[] = [itemCmd, searchCmd, shopCmd]
