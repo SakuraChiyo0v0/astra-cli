@@ -34,4 +34,5 @@ export const DOMAINS: DomainEntry[] = [
   { name: 'mail', load: async () => (await import('./mail/manifest.ts')).domain },
   { name: 'weather', load: async () => (await import('./weather/manifest.ts')).domain },
   { name: 'xianyu', load: async () => (await import('./xianyu/manifest.ts')).domain },
+  { name: 'booth', load: async () => (await import('./booth/manifest.ts')).domain },
 ]
