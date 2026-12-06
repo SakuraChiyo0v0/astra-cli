@@ -17,6 +17,7 @@ import type { Command, CommandResult } from '../core/command.ts'
 import { httpRequest } from '../core/http.ts'
 import { invalidInput } from '../core/errors.ts'
 import { okResult } from '../core/output.ts'
+import { getItem, listSaved, openBoothDb, saveItem } from './db.ts'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
@@ -85,8 +86,20 @@ const itemCmd: Command = {
   usage: 'astra booth item <id|链接>',
   minArgs: 1,
   maxArgs: 1,
+  options: {
+    refresh: { type: 'boolean', description: '忽略缓存，重新抓' },
+  },
   run: async (ctx): Promise<CommandResult> => {
     const id = itemIdOf(ctx.positionals[0]!)
+    const db = await openBoothDb()
+    try {
+      if (ctx.values.refresh !== true) {
+        const cached = await getItem(db, id)
+        if (cached) return okResult(cached as unknown as Record<string, unknown>, ['（来自本地缓存，--refresh 可重抓）'])
+      }
+    } finally {
+      await db.conn.close()
+    }
     const res = await httpRequest(`https://booth.pm/ja/items/${id}.json`, {
       headers: { 'User-Agent': UA, Accept: 'application/json' },
       timeoutMs: 20_000,
@@ -94,6 +107,16 @@ const itemCmd: Command = {
     if (res.status === 404) throw invalidInput(`商品 ${id} 不存在或已下架`)
     if (!res.ok) throw invalidInput(`BOOTH 返回 ${res.status}`)
     const data = (await res.json()) as BoothItemJson
+    const sum = summarize(data)
+    const cache = await openBoothDb()
+    try {
+      await saveItem(cache, {
+        id: sum.id, title: sum.title, price: sum.price, shop: sum.shop, category: sum.category,
+        tags: sum.tags, adult: sum.adult, url: sum.url, thumb: sum.thumb, payload: data,
+      })
+    } finally {
+      await cache.conn.close()
+    }
     return {
       ...okResult(summarize(data) as unknown as Record<string, unknown>, []),
       table: {
@@ -264,4 +287,36 @@ const shopCmd: Command = {
   },
 }
 
-export const boothCommands: Command[] = [itemCmd, searchCmd, shopCmd]
+const savedCmd: Command = {
+  name: 'booth saved',
+  summary: '本地已缓存过的 BOOTH 商品（可按关键词/标签搜）',
+  usage: 'astra booth saved [--q 关键词] [--vrchat] [--limit 20]',
+  options: {
+    q: { type: 'string', description: '标题/标签关键词', valueName: 'kw' },
+    vrchat: { type: 'boolean', description: '只看带 VRChat 标签的' },
+    limit: { type: 'string', description: '返回条数（默认 20）', valueName: 'n' },
+  },
+  notes: ['缓存由 `astra booth item` 写入；查过的商品不会再打 BOOTH。'],
+  run: async (ctx): Promise<CommandResult> => {
+    const limit = Math.min(500, Math.max(1, Number(ctx.values.limit ?? 20) || 20))
+    const db = await openBoothDb()
+    try {
+      const rows = await listSaved(db, {
+        limit,
+        q: ctx.values.q as string | undefined,
+        vrchatOnly: ctx.values.vrchat === true,
+      })
+      return {
+        ...okResult({ count: rows.length, items: rows.map(({ payload: _p, ...rest }) => rest) }, []),
+        table: {
+          headers: ['标题', '价格', '店铺'],
+          rows: rows.map((r) => [r.title.slice(0, 36), r.price ?? '—', r.shop ?? '—']),
+        },
+      }
+    } finally {
+      await db.conn.close()
+    }
+  },
+}
+
+export const boothCommands: Command[] = [itemCmd, searchCmd, shopCmd, savedCmd]
