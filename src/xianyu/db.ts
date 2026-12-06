@@ -234,3 +234,77 @@ export async function itemDetail(db: Database, itemId: string): Promise<(XianyuI
   }
   return { ...row, raw }
 }
+
+export interface XianyuShareRow {
+  url: string
+  platform: string | null
+  passcode: string | null
+  title: string | null
+  files: string[]
+  note: string | null
+  peerName: string | null
+  sessionId: string | null
+}
+
+/** 网盘分享链接（卖家发来的素材包）。 */
+export async function listShares(
+  db: Database,
+  opts: { limit: number; platform?: string; q?: string; onlyTitled?: boolean },
+): Promise<XianyuShareRow[]> {
+  const conds: string[] = []
+  const params: unknown[] = []
+  if (opts.platform) {
+    params.push(opts.platform)
+    conds.push(`sh.platform = ${p(db, params.length)}`)
+  }
+  if (opts.q) {
+    params.push(`%${opts.q}%`)
+    conds.push(`(sh.title ilike ${p(db, params.length)} or sh.files::text ilike ${p(db, params.length)})`)
+  }
+  if (opts.onlyTitled) conds.push('sh.title is not null')
+  params.push(opts.limit)
+  const where = conds.length ? `where ${conds.join(' and ')}` : ''
+  const rows = await db.conn.query<Record<string, unknown>>(
+    `select sh.url, sh.platform, sh.passcode, sh.title, sh.files, sh.note,
+            sh.session_id, s.peer_name
+       from ${SCHEMA}.share sh
+       left join ${SCHEMA}.session s using (session_id)
+       ${where}
+      order by sh.title nulls last, sh.platform
+      limit ${p(db, params.length)}`,
+    params,
+  )
+  return rows.map((r) => {
+    let files: string[] = []
+    try {
+      const v = r.files
+      files = Array.isArray(v) ? (v as string[]) : typeof v === 'string' ? JSON.parse(v) : []
+    } catch {
+      files = []
+    }
+    return {
+      url: String(r.url ?? ''),
+      platform: (r.platform as string | null) ?? null,
+      passcode: (r.passcode as string | null) ?? null,
+      title: (r.title as string | null) ?? null,
+      files,
+      note: (r.note as string | null) ?? null,
+      sessionId: (r.session_id as string | null) ?? null,
+      peerName: (r.peer_name as string | null) ?? null,
+    }
+  })
+}
+
+/** 分享链接统计：按平台，已解析/未解析各多少。 */
+export async function shareStats(db: Database): Promise<Array<{ platform: string; total: number; titled: number }>> {
+  const rows = await db.conn.query<Record<string, unknown>>(
+    `select coalesce(platform,'?') as platform, count(*)::int as total,
+            count(title)::int as titled
+       from ${SCHEMA}.share group by 1 order by 2 desc`,
+  )
+  return rows.map((r) => ({
+    platform: String(r.platform ?? '?'),
+    total: Number(r.total ?? 0),
+    titled: Number(r.titled ?? 0),
+  }))
+}

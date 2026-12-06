@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process'
 import type { Command, CommandResult } from '../core/command.ts'
 import { invalidInput } from '../core/errors.ts'
 import { okResult } from '../core/output.ts'
-import { itemDetail, listItems, listMessages, listSessions, monthly, openXianyuDb, stats } from './db.ts'
+import { itemDetail, listItems, listMessages, listSessions, listShares, monthly, openXianyuDb, shareStats, stats } from './db.ts'
 
 function num(v: unknown, fallback: number): number {
   const n = Number(v)
@@ -221,4 +221,69 @@ const itemCmd: Command = {
   },
 }
 
-export const xianyuCommands: Command[] = [statsCmd, sessionsCmd, messagesCmd, monthlyCmd, syncCmd, itemsCmd, itemCmd]
+const sharesCmd: Command = {
+  name: 'xianyu shares',
+  summary: '卖家发来的网盘链接（百度/夸克），含已解析的素材名',
+  usage: 'astra xianyu shares [--platform baidu|quark] [--q 关键词] [--limit 30] [--titled]',
+  options: {
+    platform: { type: 'string', description: '平台：baidu / quark / aliyun …', valueName: 'p' },
+    q: { type: 'string', description: '按标题或文件名过滤', valueName: 'kw' },
+    limit: { type: 'string', description: '返回条数（默认 30）', valueName: 'n' },
+    titled: { type: 'boolean', description: '只看已解析出标题的' },
+  },
+  notes: ['标题由 scripts/xianyu_links.py 抓取（百度走 share/wxlist，夸克走 sharepage/detail）。'],
+  run: async (ctx): Promise<CommandResult> => {
+    const limit = Math.min(500, Math.max(1, num(ctx.values.limit ?? 30, 30)))
+    const db = await openXianyuDb()
+    try {
+      const [rows, byPlatform] = await Promise.all([
+        listShares(db, {
+          limit,
+          platform: ctx.values.platform as string | undefined,
+          q: ctx.values.q as string | undefined,
+          onlyTitled: ctx.values.titled === true,
+        }),
+        shareStats(db),
+      ])
+      return {
+        ...okResult({ count: rows.length, byPlatform, shares: rows }, []),
+        table: {
+          headers: ['素材/标题', '平台', '提取码', '卖家'],
+          rows: rows.map((r) => [
+            (r.title ?? r.url).slice(0, 40),
+            r.platform ?? '—',
+            r.passcode ?? '—',
+            r.peerName ?? '—',
+          ]),
+        },
+      }
+    } finally {
+      await db.conn.close()
+    }
+  },
+}
+
+const sharesSyncCmd: Command = {
+  name: 'xianyu shares-sync',
+  summary: '重抓网盘分享标题（新链接入库后跑一次）',
+  usage: 'astra xianyu shares-sync [--all]',
+  options: { all: { type: 'boolean', description: '连已解析过的也重查' } },
+  run: async (ctx): Promise<CommandResult> => {
+    const args = ['/opt/data/scripts/xianyu_links.py']
+    if (ctx.values.all === true) args.push('--refresh')
+    const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn('/opt/data/venvs/miio/bin/python', args,
+        { env: { ...process.env, PYTHONWARNINGS: 'ignore' } })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (d) => { stdout += String(d) })
+      child.stderr.on('data', (d) => { stderr += String(d) })
+      child.on('close', (code) => resolve({ code, stdout, stderr }))
+    })
+    if (out.code !== 0) throw invalidInput(`同步失败（exit ${out.code}）：${out.stderr.slice(-300)}`)
+    const line = out.stdout.trim().split('\n').filter((l) => l.trim().startsWith('{')).pop()
+    return okResult(line ? JSON.parse(line) : { ok: true }, [])
+  },
+}
+
+export const xianyuCommands: Command[] = [statsCmd, sessionsCmd, messagesCmd, monthlyCmd, syncCmd, itemsCmd, itemCmd, sharesCmd, sharesSyncCmd]
