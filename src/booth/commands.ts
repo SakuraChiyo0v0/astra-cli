@@ -116,6 +116,7 @@ interface SearchHit {
   id: string
   title: string
   price: string | null
+  priceMin: number | null
   shop: string | null
   adult: boolean
   url: string
@@ -137,12 +138,21 @@ function parseSearch(html: string): SearchHit[] {
       id: id!,
       title: decodeEntities(rawTitle!.trim()),
       price: priceM ? decodeEntities(priceM[1]!.trim()) : null,
+      priceMin: priceM ? priceNumber(priceM[1]!) : null,
       shop: shopM ? decodeEntities(shopM[1]!.trim()) : null,
       adult: full.includes('adult') || tail.includes('age-restricted'),
       url: url!,
     })
   }
   return out
+}
+
+/** "¥ 2,500~" → 2500；解析不出来返回 null（不猜价）。 */
+function priceNumber(raw: string): number | null {
+  const digits = raw.replace(/[^0-9]/g, '')
+  if (!digits) return null
+  const n = Number(digits)
+  return Number.isFinite(n) ? n : null
 }
 
 function decodeEntities(s: string): string {
@@ -164,6 +174,9 @@ const searchCmd: Command = {
   maxArgs: 4,
   options: {
     page: { type: 'string', description: '页码（默认 1）', valueName: 'n' },
+    vrchat: { type: 'boolean', description: '只要 VRChat 相关（标题含 VRChat/モデル/アバター/衣装）' },
+    free: { type: 'boolean', description: '只要免费（¥0）' },
+    max: { type: 'string', description: '价格上限（日元，含）', valueName: 'n' },
   },
   notes: ['BOOTH 禁止高频抓取，本命令单次只取一页，别写进循环里刷。'],
   run: async (ctx): Promise<CommandResult> => {
@@ -176,8 +189,17 @@ const searchCmd: Command = {
       timeoutMs: 25_000,
     })
     if (!res.ok) throw invalidInput(`BOOTH 搜索返回 ${res.status}`)
-    const hits = parseSearch(await res.text())
-    const data = { keyword: kw, page, count: hits.length, items: hits }
+    let hits = parseSearch(await res.text())
+    const rawCount = hits.length
+    if (ctx.values.vrchat === true) {
+      hits = hits.filter((h) => /VRChat|モデル|アバター|衣装|3D|テクスチャ/i.test(h.title))
+    }
+    if (ctx.values.free === true) hits = hits.filter((h) => h.priceMin === 0)
+    if (ctx.values.max !== undefined) {
+      const cap = Number(ctx.values.max)
+      if (Number.isFinite(cap)) hits = hits.filter((h) => h.priceMin === null || h.priceMin <= cap)
+    }
+    const data = { keyword: kw, page, count: hits.length, rawCount, items: hits }
     return {
       ...okResult(data, []),
       table: {
