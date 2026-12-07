@@ -4057,6 +4057,156 @@
       "notes": [
         "三态：没配置账号 / 连不上（网络或授权码）/ 正常（给出目录里邮件数与最新一封时间）"
       ]
+    },
+    {
+      "command": "weather",
+      "summary": "查天气：实况 + 逐日 + 空气质量（open-meteo，免 key）",
+      "usage": "astra weather [--city 南京] [--lat 32.0 --lon 118.7] [--days 3]",
+      "options": {
+        "--city <name>": "内置城市名（南京/建邺/上海/北京/深圳/杭州）",
+        "--lat <度>": "纬度（配合 --lon）",
+        "--lon <度>": "经度（配合 --lat）",
+        "--days <n>": "看几天（1–7，默认 2）",
+        "--hourly": "附带未来 24 小时逐时（降水概率/温度）"
+      },
+      "notes": [
+        "位置优先级：--lat/--lon > --city > 默认（南京建邺）。",
+        "只读、不需要 key；失败直接报错，不返回空壳。",
+        "写库/下雨提醒仍走 scripts/*.py，这里只负责取数。"
+      ]
+    },
+    {
+      "command": "xianyu stats",
+      "summary": "闲鱼消息总量统计",
+      "usage": "astra xianyu stats [--days 30]",
+      "options": {
+        "--days <n>": "统计最近几天（0=全部，默认 30）"
+      },
+      "notes": [
+        "只统计已采集到的消息；采集由 xianyu sync 或 cron 完成。"
+      ]
+    },
+    {
+      "command": "xianyu sessions",
+      "summary": "会话列表（按最近消息倒序）",
+      "usage": "astra xianyu sessions [--limit 20] [--q 关键词] [--days 30]",
+      "options": {
+        "--limit <n>": "返回条数（默认 20）",
+        "--q <kw>": "按对方昵称/最近消息过滤",
+        "--days <n>": "只看最近 N 天有消息的会话"
+      }
+    },
+    {
+      "command": "xianyu messages",
+      "summary": "消息列表（可按会话或关键词过滤）",
+      "usage": "astra xianyu messages [--session cid] [--q 关键词] [--limit 20]",
+      "options": {
+        "--session <cid>": "会话 id（cid）",
+        "--q <kw>": "正文关键词",
+        "--limit <n>": "返回条数（默认 20）"
+      }
+    },
+    {
+      "command": "xianyu monthly",
+      "summary": "按月消息量（给趋势图用）",
+      "usage": "astra xianyu monthly [--months 12]",
+      "options": {
+        "--months <n>": "最近几个月（默认 12）"
+      }
+    },
+    {
+      "command": "xianyu sync",
+      "summary": "触发一次采集（只读，限速）",
+      "usage": "astra xianyu sync [--pages 2]",
+      "options": {
+        "--pages <n>": "每会话最多翻几页（默认 2）"
+      },
+      "notes": [
+        "调用 /opt/data/scripts/xianyu_collect.py（需要 secrets/xianyu.json）。",
+        "全部会话约 195 个，一次全量约 10 分钟；日常增量用 cron 即可。",
+        "只读：不发送消息、不擦亮、不下架。"
+      ]
+    },
+    {
+      "command": "xianyu items",
+      "summary": "商品列表（按价格倒序，可按分类/关键词过滤）",
+      "usage": "astra xianyu items [--category avatar|asset|other|deleted] [--q 关键词] [--limit 20]",
+      "options": {
+        "--category <c>": "分类：avatar / asset / other / deleted",
+        "--q <kw>": "标题关键词",
+        "--limit <n>": "返回条数（默认 20）"
+      }
+    },
+    {
+      "command": "xianyu item",
+      "summary": "单个商品详情（标题/价格/图片/卖家，含原始字段）",
+      "usage": "astra xianyu item <itemId>",
+      "options": {}
+    },
+    {
+      "command": "xianyu shares",
+      "summary": "卖家发来的网盘链接（百度/夸克），含已解析的素材名",
+      "usage": "astra xianyu shares [--platform baidu|quark] [--q 关键词] [--limit 30] [--titled]",
+      "options": {
+        "--platform <p>": "平台：baidu / quark / aliyun …",
+        "--q <kw>": "按标题或文件名过滤",
+        "--limit <n>": "返回条数（默认 30）",
+        "--titled": "只看已解析出标题的"
+      },
+      "notes": [
+        "标题由 scripts/xianyu_links.py 抓取（百度走 share/wxlist，夸克走 sharepage/detail）。"
+      ]
+    },
+    {
+      "command": "xianyu shares-sync",
+      "summary": "重抓网盘分享标题（新链接入库后跑一次）",
+      "usage": "astra xianyu shares-sync [--all]",
+      "options": {
+        "--all": "连已解析过的也重查"
+      }
+    },
+    {
+      "command": "booth item",
+      "summary": "BOOTH 商品详情（未公开 JSON 接口，免登录）",
+      "usage": "astra booth item <id|链接>",
+      "options": {
+        "--refresh": "忽略缓存，重新抓"
+      }
+    },
+    {
+      "command": "booth search",
+      "summary": "BOOTH 搜索（解析搜索页，每页 10 条）",
+      "usage": "astra booth search <关键词> [--page 1]",
+      "options": {
+        "--page <n>": "页码（默认 1）",
+        "--vrchat": "只要 VRChat 相关（标题含 VRChat/モデル/アバター/衣装）",
+        "--free": "只要免费（¥0）",
+        "--max <n>": "价格上限（日元，含）"
+      },
+      "notes": [
+        "BOOTH 禁止高频抓取，本命令单次只取一页，别写进循环里刷。"
+      ]
+    },
+    {
+      "command": "booth shop",
+      "summary": "店铺在售商品（子域名或店铺链接）",
+      "usage": "astra booth shop <subdomain|链接> [--page 1]",
+      "options": {
+        "--page <n>": "页码（默认 1）"
+      }
+    },
+    {
+      "command": "booth saved",
+      "summary": "本地已缓存过的 BOOTH 商品（可按关键词/标签搜）",
+      "usage": "astra booth saved [--q 关键词] [--vrchat] [--limit 20]",
+      "options": {
+        "--q <kw>": "标题/标签关键词",
+        "--vrchat": "只看带 VRChat 标签的",
+        "--limit <n>": "返回条数（默认 20）"
+      },
+      "notes": [
+        "缓存由 `astra booth item` 写入；查过的商品不会再打 BOOTH。"
+      ]
     }
   ],
   "hidden": [
