@@ -195,7 +195,16 @@ npm run astra -- music get アイドル YOASOBI
 npm run check      # 类型检查 + 测试 + 打包
 ```
 
-打包产物 `dist/astra.mjs` 是单文件（约 240KB），进容器只要一个 Node。
+打包产物自 0.70 起不再是「单个 240KB 的 astra.mjs」：现在是 **入口 `dist/astra.mjs` + `dist/releases/<版本>/chunks/`**
+（0.75.0 实测 9.9 MB）。部署时**两者都要拷到 `bin/` 下**并保持相对路径——
+只拷入口会立刻报 `ERR_MODULE_NOT_FOUND`，且 `help` 之类子命令全挂：
+
+```sh
+# 正确：连 releases 一起拷
+docker run --rm -v /volume1/docker/astra/bin:/b \
+  -v /volume1/docker/hermes/data/astra-src/dist:/d alpine \
+  sh -c 'cp /d/astra.mjs /b/ && mkdir -p /b/releases && cp -r /d/releases/* /b/releases/ && chmod 755 /b/astra.mjs'
+```
 
 部署见 [部署手册](deploy/部署手册.md)（照着做）与 [架构说明](deploy/README.md)；
 Hermes 用的 skill 在 [skills/music/SKILL.md](skills/music/SKILL.md)、[skills/bili/SKILL.md](skills/bili/SKILL.md)、
