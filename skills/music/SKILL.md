@@ -1,7 +1,7 @@
 ---
 name: astra-music
 description: Download songs, albums and playlists to the NAS.
-version: 0.11.1
+version: 0.11.0
 author: SakuraChiyo0v0, Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -86,6 +86,8 @@ stderr 是进度日志，不用管。
 | 补专辑封面 / 导播放列表 | `astra music covers`（从内嵌封面提，不联网）/ `astra music m3u` |
 | 只取歌词（不下载音频） | `astra music lyric <ref\|关键词> [--word] [--out <路径>] [--duration <秒>]` |
 | 音源管理 | `astra music source list/add/remove/enable/disable/test` |
+| 云盘列表 / 批量下载 | `astra music cloud [--all] [--search 词]` / `music cloud sync [--dry-run]` |
+| 云盘删除 / 上传 | `astra music cloud rm <id...>`（两步确认）/ `music cloud upload 文件.mp3` |
 
 ## Procedure
 1. 用户给关键词时，原样交给 `astra music get`，例如 `astra music get 晴天 周杰伦`。
@@ -100,6 +102,45 @@ stderr 是进度日志，不用管。
    - `job_started`：专辑 / 歌单 / 歌手在后台下载。告诉用户任务 id 和总数（`alreadyInLibrary` 首已经有了）。
      用户追问进度时用 `astra music job <id>`；想等结果就 `astra music job <id> --wait 120`。
 3. 用户说"第 2 个"、"要 Live 版"、"要原唱"时，从上一次的 `candidates` 里找对应的 `ref`，不要重新搜索。
+
+## 新增的只读/写命令（0.64–0.67，直接用，别再手写 HTTP）
+
+| 需求 | 命令 | 实测要点 |
+|---|---|---|
+| 建歌单 / 加歌 / 删歌 / 改名 / 删歌单 | `music playlist create\|add\|remove\|rename\|delete` | `delete` 两步确认；**删的参是 `pid` 不是 `id`**；全部要 cookie 里的 `csrf_token`，不带回 `403 illegal request` |
+| 看歌曲评论 | `music comments <ref> [--hot] [--limit] [--offset]` | `/api/v1/resource/comments/R_SO_4_<id>`，`/api/v2/` 回 404；**热评不受 limit 约束**，客户端要自己截断 |
+| 本周听歌排行 | `music recent [--limit]` | `/api/v1/play/record?uid=&type=1` → `weekData`，每条带 `playCount`；这是网易云的榜，不是本地播放记录 |
+| 排行榜 | `music charts [--id] [--limit]` | `/api/toplist` 65 个榜；**榜单 id 就是歌单 id**，曲目直接复用 `playlistTracks` |
+| 私人 FM | `music fm [--limit]` | `/api/v1/radio/get`，返回的是旧 song 形状（`ar`/`al`），要单独映射 |
+| 音频特征 | `music analyze [--limit] [--dir] [--concurrency] [--force]` | 落 `music.audio_feature`；ffmpeg 解码 + 纯 TS DSP，改不了音频文件 |
+
+用 `music recent` + `music charts/fm` 做“按口味找新歌”的链路：`recent` 定口味 → `charts`/`fm` 出候选 →
+`music get wy:<id>` 下载 → 歌单中枢同步。别再用 Python 直连网易云写歌单。
+
+**按年代/风格分类前先验数据**：`tracks.album_year` 有一批脏值（`5300s`/`5530s` 这种）且两百多首为空，
+ECHO 库的 `genre` 全空、`bpm` 只有零星几十条——直接按这些字段分类会得到错结果，先报分布再动手。
+
+## 音乐云盘（我的音乐网盘）
+
+用户说「云盘里的歌 / 我上传到网易云的那些 / 把云盘下载下来 / 清一下云盘」时走这条。
+完整接口配方（实测）见 `references/cloud-drive.md`。
+
+```sh
+astra music cloud --all              # 列表 + 容量（--search 本地筛；total 是总数、returned 是本次条数）
+astra music cloud sync --dry-run     # 整盘批量落库先估量；去掉 --dry-run 才真下（后台任务）
+astra music cloud rm <id...>         # 两步删除：先预览拿 token，再 --confirm
+```
+
+- 列表是 **`POST /weapi/v1/cloud/get` + `csrf_token`**，不是 `/api/v1/cloud/get`：后者照样回 200、`count` 也对，
+  但**每页恒定 10 条、`offset` 完全不生效**，看起来像「云盘只有 10 首」。换 offset 后 `first` 的 songId 不变就是没生效；
+  分页到底看 `hasMore`（`limit` 实测可到 500）。
+- **单首下载不需要新功能**：云盘曲目就是普通 `wy:<id>`，`astra music get wy:<id>` 能下，落盘字节数与云盘 `fileSize` 一致。
+  但它会把 185kbps 的 mp3 报成「128k / downgraded」——**别据此说音质差、也别重下去“升级”**，音质按云盘记录的 `bitrate` 报。
+  `bitrate` 的 `999000` 是上传哨兵值，不是码率，别印成「999 kbps」。
+- 云盘 `fileName` 普遍带 emoji、尾部署名、「未知专辑」，落库仍按 `歌手 - 歌名` + 标签写，fileName 只当参考。
+- 删除是 **`POST /weapi/cloud/del {songIds}`**（`/api/cloud/del` 回 400，不是真入口）；返回 `code:404` 的意思是
+  **这个 id 没删掉**（重复删 / 不在云盘），不是接口不存在。账号级不可逆，必须两步令牌 + 列表预览；
+  批量落库按 `native_id` 去重跳过已入库的。
 
 ## 核对歌单覆盖（歌单 vs 本地曲库）
 
@@ -161,6 +202,33 @@ PY
 - 同目录的 `.lrc` / `.word.lrc` 会跟着文件一起搬
 - 曲库记录会同步更新，搬完 `music have` 不会报"文件缺失"
 
+
+## 音乐云盘（`music cloud`，0.76 起）
+
+云盘 = 自己**上传**的文件（不是收藏/歌单）。song id 就是普通网易云歌曲 id，所以下载复用原管线：
+落盘仍按 `歌手/专辑`，标签 / 封面 / 歌词规则不变；拿到的是上传的原文件（实测字节数与 fileSize 一致）。
+
+```sh
+astra music cloud --all              # 列表 + 容量（total 是文件总数，returned 才是本次条数）
+astra music cloud --search 关键词     # 接口不支持搜索，先翻完再在本地筛
+astra music cloud sync --dry-run     # 先看：要下几首、已在库几首
+astra music cloud sync               # 后台任务，job id 用 music job 看
+astra music cloud upload x.mp3       # md5 判重；标签读文件，读不出按「歌手 - 歌名」拆文件名
+astra music cloud rm <id...>         # 先预览，再 --confirm <token>
+```
+
+实测坑（2026-12-09）：
+
+- **列表必须 `POST /weapi/v1/cloud/get` 且带 `csrf_token`**：走 `/api/v1/cloud/get` 时上游把 weapi
+  加密体当无效参数，**offset 完全无效、永远只回前 10 条**，很像“云盘只有 10 首”。
+- **删除 `code=404` 不是接口不存在**，是“这首没删掉”（重复删 / id 不在云盘）；真正的失败才往上抛。
+- **上传是五步**：`upload/check`（md5 判重）→ `nos/token/alloc` → NOS 直传（**POST**，`Content-MD5` 用 **hex**）
+  → `upload/cloud/info/v2` → `cloud/pub/v2`。发布后才会出现在列表里。
+- **`needUpload=false` 要看两种情况**：列表里已有同 md5 = 真重复；列表里没有（文件还在对象存储、条目被删过）
+  = 不重传字节、直接 info+pub 挂回去。漏掉第二种时，“删掉的歌再传一遍”会静默什么都不做。
+- 云盘 row 的 `bitrate` 是 kbps（185 这种）；上传流程会塞 `999000` 哨兵值，别当真实码率报。
+- 云盘 mp3 多在 128–320k，`sync` 默认请求 128k，避免每条都挂一句“降级”警告；音质按文件实测报。
+
 ## 订阅（自动追更）
 
 用户说"盯着这个歌单/歌手，出新歌帮我下"时用：
@@ -187,7 +255,7 @@ PY
 
 用户纠结"按歌单下载还是按歌手下载"时，答案是**歌手/专辑**（`{albumartist}/{album}/`，astra 默认模板），并给出理由：
 
-- 曲库追踪跟目录无关。astra 库（0.58.0 起和资产库是同一个，线上是 PG）的 `tracks` 表按 `platform + native_id`（如 `wy:233933`）记一条，
+- 曲库追踪跟目录无关。`ASTRA_HOME/astra.db` 的 `tracks` 表按 `platform + native_id`（如 `wy:233933`）记一条，
   同时存 `file_path` / `format` / `quality`。核对"歌单缺哪几首"是拿歌单的 native_id 对 `tracks` 表，不是扫目录。
 - 同一首歌会同时出现在多个歌单里，按歌单建目录就会变成多份副本，去重逻辑失效。
 - 歌单是"视图"不是"归属"：歌今天在这个歌单、明天被移走，目录就烂了。
@@ -222,9 +290,9 @@ PY
 # 1. 改目录名（同卷瞬时；运行中的 astra 会立刻失效，所以下一步要跟上）
 mv /host-root/volume1/音乐/旧名 /host-root/volume1/音乐/新名
 # 2. 改容器环境变量（compose 里的 ASTRA_MUSIC_DIR）并重建容器
-# 3. 批量改数据库路径（0.58.0 起曲库在 PG 里，别再直接开 astra.db —— 那个文件已经不是现行的库了）
-astra db query "update tracks set file_path = replace(file_path, ?, ?)" \
-  --param '/音乐/旧名/' --param '/音乐/新名/' --write
+# 3. 批量改数据库路径
+python3 -c "import sqlite3;c=sqlite3.connect('/opt/astra/home/astra.db');\
+c.execute(\"update tracks set file_path=replace(file_path,'/音乐/旧名/','/音乐/新名/')\");c.commit()"
 # 4. 验证
 /opt/astra/bin/astra music have | python3 -c "import sys,json;print(json.load(sys.stdin)['data']['stats'])"
 ```
