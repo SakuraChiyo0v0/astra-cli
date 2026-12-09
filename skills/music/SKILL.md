@@ -128,8 +128,21 @@ ECHO 库的 `genre` 全空、`bpm` 只有零星几十条——直接按这些字
 ```sh
 astra music cloud --all              # 列表 + 容量（--search 本地筛；total 是总数、returned 是本次条数）
 astra music cloud sync --dry-run     # 整盘批量落库先估量；去掉 --dry-run 才真下（后台任务）
-astra music cloud rm <id...>         # 两步删除：先预览拿 token，再 --confirm
+astra music cloud rm <id...>         # 先预览，再 --confirm <token>
+astra music cloud put 文件.zip        # 任意文件伪装成音频存云盘（当网盘用）
+astra music cloud fetch <id> --out 取回路径
 ```
+
+### 云盘当通用存储（`cloud put` / `cloud fetch`，0.78 起）
+
+云盘只收音频，但**对象存储层不校验内容**：把任意字节追加在合法 mp3 后面上传，
+`/api/cloud/dowonload` 取回的是原文件。实测 300000 字节随机负载，md5/sha256 完全一致。
+
+- 容器格式：0.3s 静音 mp3（代码内嵌 base64）+ `ASTRA-PAYLOAD/1 {json}` 头行 + 原始字节；
+  头里有文件名 / 长度 / sha256，`fetch` 校验不过就不落盘
+- 伪装条目在客户端里是「无法播放的歌曲」（player/url 回 404），且**网易云可能清理不可播放条目**，
+  只当临时中转，别放唯一副本；仍旧占 60GB 配额
+- 普通歌曲不要用 `fetch`（会回 `NOT_A_PAYLOAD`），走 `music get`
 
 - 列表是 **`POST /weapi/v1/cloud/get` + `csrf_token`**，不是 `/api/v1/cloud/get`：后者照样回 200、`count` 也对，
   但**每页恒定 10 条、`offset` 完全不生效**，看起来像「云盘只有 10 首」。换 offset 后 `first` 的 songId 不变就是没生效；
@@ -138,9 +151,10 @@ astra music cloud rm <id...>         # 两步删除：先预览拿 token，再 -
   但它会把 185kbps 的 mp3 报成「128k / downgraded」——**别据此说音质差、也别重下去“升级”**，音质按云盘记录的 `bitrate` 报。
   `bitrate` 的 `999000` 是上传哨兵值，不是码率，别印成「999 kbps」。
 - 云盘 `fileName` 普遍带 emoji、尾部署名、「未知专辑」，落库仍按 `歌手 - 歌名` + 标签写，fileName 只当参考。
-- 删除是 **`POST /weapi/cloud/del {songIds}`**（`/api/cloud/del` 回 400，不是真入口）；返回 `code:404` 的意思是
-  **这个 id 没删掉**（重复删 / 不在云盘），不是接口不存在。账号级不可逆，必须两步令牌 + 列表预览；
-  批量落库按 `native_id` 去重跳过已入库的。
+- 批量落库走 `music cloud sync`（默认请求 128k，避免给每条上传的 mp3 都挂一句「降级」；声明的音质按实测 `bitrate` 报），
+  按 `native_id` 去重跳过已入库的；`--search` 是本地筛（接口不支持搜索，会先翻完整盘）。
+- 上传（`music cloud upload`）是五步流程，`needUpload=false` 时「真重复」与「条目被删过、要重新 info+pub」两种处理不同，
+  细节和验收方式见 `references/cloud-drive.md`。
 
 ## 核对歌单覆盖（歌单 vs 本地曲库）
 
@@ -203,33 +217,7 @@ PY
 - 曲库记录会同步更新，搬完 `music have` 不会报"文件缺失"
 
 
-## 音乐云盘（`music cloud`，0.76 起）
 
-云盘 = 自己**上传**的文件（不是收藏/歌单）。song id 就是普通网易云歌曲 id，所以下载复用原管线：
-落盘仍按 `歌手/专辑`，标签 / 封面 / 歌词规则不变；拿到的是上传的原文件（实测字节数与 fileSize 一致）。
-
-```sh
-astra music cloud --all              # 列表 + 容量（total 是文件总数，returned 才是本次条数）
-astra music cloud --search 关键词     # 接口不支持搜索，先翻完再在本地筛
-astra music cloud sync --dry-run     # 先看：要下几首、已在库几首
-astra music cloud sync               # 后台任务，job id 用 music job 看
-astra music cloud upload x.mp3       # md5 判重；标签读文件，读不出按「歌手 - 歌名」拆文件名
-astra music cloud rm <id...>         # 先预览，再 --confirm <token>
-```
-
-实测坑（2026-12-09）：
-
-- **列表必须 `POST /weapi/v1/cloud/get` 且带 `csrf_token`**：走 `/api/v1/cloud/get` 时上游把 weapi
-  加密体当无效参数，**offset 完全无效、永远只回前 10 条**，很像“云盘只有 10 首”。
-- **删除 `code=404` 不是接口不存在**，是“这首没删掉”（重复删 / id 不在云盘）；真正的失败才往上抛。
-- **上传是五步**：`upload/check`（md5 判重）→ `nos/token/alloc` → NOS 直传（**POST**，`Content-MD5` 用 **hex**）
-  → `upload/cloud/info/v2` → `cloud/pub/v2`。发布后才会出现在列表里。
-- **`needUpload=false` 要看两种情况**：列表里已有同 md5 = 真重复；列表里没有（文件还在对象存储、条目被删过）
-  = 不重传字节、直接 info+pub 挂回去。漏掉第二种时，“删掉的歌再传一遍”会静默什么都不做。
-- 云盘 row 的 `bitrate` 是 kbps（185 这种）；上传流程会塞 `999000` 哨兵值，别当真实码率报。
-- 云盘 mp3 多在 128–320k，`sync` 默认请求 128k，避免每条都挂一句“降级”警告；音质按文件实测报。
-
-## 订阅（自动追更）
 
 用户说"盯着这个歌单/歌手，出新歌帮我下"时用：
 1. `astra music subscribe add <链接|ref> --every 24` —— 第一次**只记基线**，不会把已有的全下一遍。
