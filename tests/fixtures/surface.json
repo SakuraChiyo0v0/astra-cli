@@ -686,6 +686,68 @@
       ]
     },
     {
+      "command": "music cloud",
+      "summary": "我的音乐云盘：文件列表、容量、按关键词筛",
+      "usage": "astra music cloud [--all] [--limit 30] [--offset 0] [--search 关键词]",
+      "options": {
+        "--all": "列出全部（自动翻页）",
+        "--limit <n>": "每页条数，默认 30，最多 500",
+        "--offset <n>": "从第几条开始（手动翻页）",
+        "--search <text>": "按歌名 / 歌手 / 文件名过滤"
+      },
+      "notes": [
+        "云盘存的是你自己上传的文件，不是收藏或歌单；每项 id 与网易云普通歌曲 id 相同",
+        "`total` 是云盘里的文件总数，`returned` 才是本次返回条数——报数用 total",
+        "`--search` 接口本身不支持，会先把整盘翻完再按歌名 / 歌手 / 文件名过滤"
+      ]
+    },
+    {
+      "command": "music cloud sync",
+      "summary": "把云盘里的歌批量下载到本地曲库（已在库的跳过）",
+      "usage": "astra music cloud sync [--search 关键词] [--limit N] [--quality 128k] [--dry-run]",
+      "options": {
+        "--search <text>": "只下匹配这个关键词的（歌名 / 歌手 / 文件名）",
+        "--limit <n>": "最多下几首，默认全部",
+        "--quality <q>": "取链档位，默认 128k（云盘文件固定，不影响拿到的字节）",
+        "--dry-run": "只统计，不下载"
+      },
+      "notes": [
+        "下的是你上传的原文件，不是网易云转码；音质按文件实测报，`--quality` 只影响取链时的档位请求",
+        "默认 128k：云盘 mp3 多在 128–320k，请求更高只会多一条「降级」警告，不影响拿到的字节",
+        "已在曲库（同 song id 或同指纹）的自动跳过；下载是后台任务，用 `astra music job <id>` 看进度",
+        "`--dry-run` 只统计要下多少、已在库多少，不落盘"
+      ]
+    },
+    {
+      "command": "music cloud rm",
+      "summary": "从云盘删除歌曲（两步确认：先预览，再凭令牌执行）",
+      "usage": "astra music cloud rm <id...> | astra music cloud rm --confirm <token>",
+      "options": {
+        "--confirm <token>": "确认令牌（第一次调用返回的 token）"
+      },
+      "notes": [
+        "第一次调用不执行，只返回要删的清单和一次性令牌；确认后用 `--confirm` 才真删",
+        "删的是网易云账号里的云盘文件，本地已下载的文件不受影响",
+        "id 从 `astra music cloud` 的列表里取；一次最多 200 个"
+      ]
+    },
+    {
+      "command": "music cloud upload",
+      "summary": "把本地音频上传到网易云音乐云盘",
+      "usage": "astra music cloud upload <文件...> [--song 歌名] [--artist 歌手] [--album 专辑]",
+      "options": {
+        "--song <text>": "歌名（默认读标签 / 文件名）",
+        "--artist <text>": "歌手",
+        "--album <text>": "专辑"
+      },
+      "notes": [
+        "按文件 md5 判重：云盘里已有同一份时直接跳过，不重复占配额",
+        "歌名 / 歌手 / 专辑默认读文件标签，读不出来再按「歌手 - 歌名」拆文件名",
+        "`--song/--artist/--album` 对这一批文件统一生效；多个文件要各自不同标签时请分开跑",
+        "上传完用 `astra music cloud --all` 核对；不要了用 `astra music cloud rm <id>` 删"
+      ]
+    },
+    {
       "command": "music covers",
       "summary": "给每张专辑目录补一张 cover.jpg（从文件内嵌封面提取，不联网）",
       "usage": "astra music covers [--dir <路径>] [--verify]",

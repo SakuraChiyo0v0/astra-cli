@@ -29,6 +29,7 @@ import { analyzeTracks, scanLocalFiles } from './audio-features.ts'
 import { parseBpm, pickByVibe } from './vibe.ts'
 import { pruneLanguageGenres, tagFromDiscogs, tagFromMusicBrainz, tagTracks } from './tagging.ts'
 import { jobItemsFor, MUSIC_DOMAIN, qualitySummary } from './jobs.ts'
+import { applyCloudDelete, audioMimeOf, filterCloudSongs, humanBytes, listCloud, prepareCloudDelete, uploadCloudSong } from './cloud.ts'
 import { cancelJob, createJob, getJob, listJobs, resumeJob, runWorker, spawnWorker, statusLabel } from '../core/jobs.ts'
 import { addSource, listSources, loadEnabledSources, orphanScripts, removeSource, setSourceEnabled } from './lx/store.ts'
 import { musicInfoOf } from './resolve.ts'
@@ -1806,6 +1807,253 @@ const tagCmd: Command = {
   },
 }
 
+
+const cloudCmd: Command = {
+  name: 'music cloud',
+  summary: '我的音乐云盘：文件列表、容量、按关键词筛',
+  usage: 'astra music cloud [--all] [--limit 30] [--offset 0] [--search 关键词]',
+  notes: [
+    '云盘存的是你自己上传的文件，不是收藏或歌单；每项 id 与网易云普通歌曲 id 相同',
+    '`total` 是云盘里的文件总数，`returned` 才是本次返回条数——报数用 total',
+    '`--search` 接口本身不支持，会先把整盘翻完再按歌名 / 歌手 / 文件名过滤',
+  ],
+  options: {
+    all: { type: 'boolean', description: '列出全部（自动翻页）' },
+    limit: { type: 'string', short: 'n', description: '每页条数，默认 30，最多 500', valueName: 'n' },
+    offset: { type: 'string', description: '从第几条开始（手动翻页）', valueName: 'n' },
+    search: { type: 'string', description: '按歌名 / 歌手 / 文件名过滤', valueName: 'text' },
+  },
+  maxArgs: 0,
+  async run({ values, signal }) {
+    const status = await accountStatus(signal)
+    const { session } = requireSession(status.userId, signal)
+    const search = typeof values.search === 'string' ? values.search : undefined
+    const list = await listCloud(session, {
+      limit: intOf(values.limit, 30, 1, 500, 'limit'),
+      offset: intOf(values.offset, 0, 0, 100000, 'offset'),
+      all: values.all === true || search !== undefined,
+      signal,
+    })
+    const songs = filterCloudSongs(list.songs, search)
+    return {
+      data: {
+        total: list.total,
+        returned: songs.length,
+        truncated: list.truncated,
+        usedBytes: list.usedBytes,
+        used: humanBytes(list.usedBytes),
+        quotaBytes: list.totalBytes,
+        quota: humanBytes(list.totalBytes),
+        songs: songs.map((s) => ({
+          id: s.id,
+          ref: `wy:${s.id}`,
+          title: s.title,
+          artist: s.artist,
+          album: s.album,
+          fileName: s.fileName,
+          sizeMB: s.sizeBytes ? Math.round((s.sizeBytes / 1048576) * 10) / 10 : null,
+          bitrateKbps: s.bitrateKbps,
+          duration: formatDuration(s.durationMs),
+          uploadedAt: s.uploadedAt ? new Date(s.uploadedAt + 8 * 3600_000).toISOString().slice(0, 10) : null,
+          matched: s.matched,
+        })),
+      },
+      table: {
+        headers: ['id', '歌名', '歌手', '大小', '上传'],
+        rows: songs.map((s) => [
+          s.id,
+          s.title.length > 40 ? `${s.title.slice(0, 40)}…` : s.title,
+          s.artist ?? '-',
+          humanBytes(s.sizeBytes) ?? '-',
+          s.uploadedAt ? new Date(s.uploadedAt + 8 * 3600_000).toISOString().slice(0, 10) : '-',
+        ]),
+      },
+    }
+  },
+}
+
+const cloudSyncCmd: Command = {
+  name: 'music cloud sync',
+  summary: '把云盘里的歌批量下载到本地曲库（已在库的跳过）',
+  usage: 'astra music cloud sync [--search 关键词] [--limit N] [--quality 128k] [--dry-run]',
+  notes: [
+    '下的是你上传的原文件，不是网易云转码；音质按文件实测报，`--quality` 只影响取链时的档位请求',
+    '默认 128k：云盘 mp3 多在 128–320k，请求更高只会多一条「降级」警告，不影响拿到的字节',
+    '已在曲库（同 song id 或同指纹）的自动跳过；下载是后台任务，用 `astra music job <id>` 看进度',
+    '`--dry-run` 只统计要下多少、已在库多少，不落盘',
+  ],
+  options: {
+    search: { type: 'string', description: '只下匹配这个关键词的（歌名 / 歌手 / 文件名）', valueName: 'text' },
+    limit: { type: 'string', short: 'n', description: '最多下几首，默认全部', valueName: 'n' },
+    quality: { type: 'string', short: 'q', description: '取链档位，默认 128k（云盘文件固定，不影响拿到的字节）', valueName: 'q' },
+    'dry-run': { type: 'boolean', description: '只统计，不下载' },
+  },
+  maxArgs: 0,
+  async run({ values, signal }) {
+    const status = await accountStatus(signal)
+    const { session } = requireSession(status.userId, signal)
+    const search = typeof values.search === 'string' ? values.search : undefined
+    const cloud = await listCloud(session, { all: true, signal })
+    const matched = filterCloudSongs(cloud.songs, search)
+    const limit = values.limit === undefined ? matched.length : intOf(values.limit, 100, 1, 5000, 'limit')
+    const picked = matched.slice(0, limit)
+    if (picked.length === 0) {
+      throw new AstraError('NOT_FOUND', search ? `云盘里没有匹配「${search}」的歌` : '云盘是空的', {
+        exitCode: 4,
+        hint: '先 `astra music cloud --all` 看有什么',
+      })
+    }
+    const tracks = await songDetails(picked.map((s) => s.id), signal)
+    const found = new Set(tracks.map((t) => t.id))
+    const missing = picked.filter((s) => !found.has(s.id)).map((s) => s.id)
+    const quality = values.quality === undefined ? '128k' : qualityOf(values.quality)
+    const owned = await trackIdsInLibrary('wy', tracks.map((t) => t.id))
+    const summary = {
+      cloudTotal: cloud.total,
+      matched: matched.length,
+      picked: picked.length,
+      alreadyInLibrary: tracks.filter((t) => owned.has(t.id)).length,
+    }
+    if (values['dry-run'] === true) {
+      return {
+        data: {
+          status: 'dry_run',
+          ...summary,
+          wouldDownload: tracks.filter((t) => !owned.has(t.id)).length,
+          sample: picked.slice(0, 10).map((s) => ({ id: s.id, title: s.title, artist: s.artist })),
+        },
+        warnings: missing.length > 0 ? [`网易云查不到 ${missing.length} 首的详情：${missing.slice(0, 5).join(', ')}`] : [],
+      }
+    }
+    const started = await startBatch('cloud', search ? `云盘：${search}` : '云盘全部', quality, tracks)
+    if (missing.length > 0) started.warnings.push(`网易云查不到：${missing.slice(0, 5).join(', ')}`)
+    return started
+  },
+}
+
+const cloudRemoveCmd: Command = {
+  name: 'music cloud rm',
+  summary: '从云盘删除歌曲（两步确认：先预览，再凭令牌执行）',
+  usage: 'astra music cloud rm <id...> | astra music cloud rm --confirm <token>',
+  notes: [
+    '第一次调用不执行，只返回要删的清单和一次性令牌；确认后用 `--confirm` 才真删',
+    '删的是网易云账号里的云盘文件，本地已下载的文件不受影响',
+    'id 从 `astra music cloud` 的列表里取；一次最多 200 个',
+  ],
+  options: {
+    confirm: { type: 'string', description: '确认令牌（第一次调用返回的 token）', valueName: 'token' },
+  },
+  minArgs: 0,
+  maxArgs: 200,
+  async run({ positionals, values, signal }) {
+    const status = await accountStatus(signal)
+    const { session } = requireSession(status.userId, signal)
+    if (typeof values.confirm === 'string') {
+      const result = await applyCloudDelete(values.confirm, session, signal)
+      return {
+        data: {
+          requested: result.requested,
+          deletedCount: result.deleted.length,
+          failedCount: result.failed.length,
+          deleted: result.deleted,
+          failed: result.failed,
+        },
+        table: {
+          headers: ['id', '歌名', '结果'],
+          rows: result.titles.map((t) => [
+            t.id,
+            t.title,
+            result.failed.some((f) => f.id === t.id) ? (result.failed.find((f) => f.id === t.id)?.reason ?? '失败') : '已删除',
+          ]),
+        },
+      }
+    }
+    const ids = [...new Set(positionals.map((p) => String(p).trim()).filter(Boolean))]
+    if (ids.length === 0) throw invalidInput('缺少要删除的 id', '用法：astra music cloud rm <id...> 或 --confirm <token>')
+    for (const id of ids) if (!/^\d+$/.test(id)) throw invalidInput(`「${id}」不是云盘歌曲 id`, 'id 从 `astra music cloud` 列表里取')
+    const all = await listCloud(session, { all: true, signal })
+    const songs = all.songs.filter((s) => ids.includes(s.id))
+    const unknown = ids.filter((id) => !songs.some((s) => s.id === id))
+    if (songs.length === 0) {
+      throw new AstraError('NOT_FOUND', `云盘里找不到 ${ids.join(', ')}`, { exitCode: 4, hint: '先 `astra music cloud --all` 确认 id' })
+    }
+    const preview = prepareCloudDelete(songs)
+    return {
+      data: { ...preview, unknown },
+      table: {
+        headers: ['id', '歌名', '歌手', '文件名'],
+        rows: preview.songs.map((s) => [s.id, s.title, s.artist ?? '-', s.fileName]),
+      },
+      warnings: unknown.length > 0 ? [`这些 id 不在云盘里，不会删：${unknown.join(', ')}`] : [],
+    }
+  },
+}
+
+
+const cloudUploadCmd: Command = {
+  name: 'music cloud upload',
+  summary: '把本地音频上传到网易云音乐云盘',
+  usage: 'astra music cloud upload <文件...> [--song 歌名] [--artist 歌手] [--album 专辑]',
+  notes: [
+    '按文件 md5 判重：云盘里已有同一份时直接跳过，不重复占配额',
+    '歌名 / 歌手 / 专辑默认读文件标签，读不出来再按「歌手 - 歌名」拆文件名',
+    '`--song/--artist/--album` 对这一批文件统一生效；多个文件要各自不同标签时请分开跑',
+    '上传完用 `astra music cloud --all` 核对；不要了用 `astra music cloud rm <id>` 删',
+  ],
+  options: {
+    song: { type: 'string', description: '歌名（默认读标签 / 文件名）', valueName: 'text' },
+    artist: { type: 'string', description: '歌手', valueName: 'text' },
+    album: { type: 'string', description: '专辑', valueName: 'text' },
+  },
+  minArgs: 1,
+  maxArgs: 50,
+  async run({ positionals, values, signal }) {
+    const status = await accountStatus(signal)
+    const { session } = requireSession(status.userId, signal)
+    const files = positionals.map((p) => String(p))
+    const bad = files.filter((f) => audioMimeOf(f) === null)
+    if (bad.length > 0) throw invalidInput(`不支持的格式：${bad.join(', ')}`, '云盘支持 mp3 / flac / m4a / aac / wav / ogg')
+    const results: Record<string, unknown>[] = []
+    const failed: { file: string; error: string }[] = []
+    for (const file of files) {
+      if (signal?.aborted) throw new AstraError('CANCELLED', '已取消', { exitCode: 130 })
+      try {
+        const r = await uploadCloudSong(session, {
+          file,
+          ...(typeof values.song === 'string' ? { song: values.song } : {}),
+          ...(typeof values.artist === 'string' ? { artist: values.artist } : {}),
+          ...(typeof values.album === 'string' ? { album: values.album } : {}),
+          signal,
+        })
+        results.push({ ...r })
+      } catch (err) {
+        failed.push({ file, error: (err as Error).message })
+      }
+    }
+    return {
+      data: {
+        total: files.length,
+        uploaded: results.filter((r) => r.status === 'uploaded').length,
+        alreadyInCloud: results.filter((r) => r.status === 'already_in_cloud').length,
+        failedCount: failed.length,
+        results,
+        failed,
+      },
+      table: {
+        headers: ['文件', '结果', 'songId'],
+        rows: [
+          ...results.map((r) => [
+            path.basename(String(r.file)),
+            r.status === 'uploaded' ? '已上传' : '云盘已有',
+            String(r.songId ?? '-'),
+          ]),
+          ...failed.map((f) => [path.basename(f.file), `失败：${f.error.slice(0, 40)}`, '-']),
+        ],
+      },
+    }
+  },
+}
+
 export const musicCommands: Command[] = [
   get, search, info, batch, have, forget, templateCmd, lyricCmd,
   job, jobs, jobCancel, jobResume, worker,
@@ -1813,6 +2061,6 @@ export const musicCommands: Command[] = [
   subscribeAdd, subscribeList, subscribeSet, subscribeRemove, subscribeRun,
   sourceList, sourceAdd, sourceRemove, sourceToggle(true), sourceToggle(false), sourceTest,
   playlistCreate, playlistAdd, playlistRemove, playlistRename, playlistDelete, commentsCmd,
-  recentCmd, chartsCmd, fmCmd, analyzeCmd, vibeCmd, tagCmd,
+  recentCmd, chartsCmd, fmCmd, analyzeCmd, vibeCmd, tagCmd, cloudCmd, cloudSyncCmd, cloudRemoveCmd, cloudUploadCmd,
   coversCmd, m3uCmd, retag,
 ]

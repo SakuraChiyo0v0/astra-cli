@@ -51,6 +51,10 @@ astra music daily --download        # 今日推荐全下
 astra music subscribe add playlist:3778678 --every 6h   # 订阅追更
 astra music have --low              # 哪些音质还能更好
 astra music retag                   # 按当前规则重排已下好的歌（先预览，确认后才动）
+astra music cloud --all              # 我的音乐云盘：文件列表 + 容量
+astra music cloud sync --dry-run     # 整盘批量下载（已在库跳过）先看数量
+astra music cloud rm <id...>         # 删云盘歌曲（先预览，凭令牌才真删）
+astra music cloud upload 文件.mp3    # 上传到音乐云盘（md5 判重）
 ```
 
 取音质是**三条路线择优**：官方账号通道（VIP 能拿 24bit/Hi-Res）→ 洛雪音源（网易云）→ 酷我同曲。
@@ -60,6 +64,10 @@ astra music retag                   # 按当前规则重排已下好的歌（先
 `music retag` 把它们补到存量文件上：**默认只预览**，返回"哪些要搬、搬去哪"和一次性令牌，
 带 `--confirm` 才真动手。有冲突（目标被占、两首歌算出同一路径）就整批拒绝，
 写标签前后比对音频哈希，同名 `.lrc` 跟着走。
+
+云盘（我的音乐网盘）存的是自己上传的文件，song id 和普通网易云歌曲一样，所以下载后照样按
+`歌手/专辑` 落盘、写标签和歌词。列表必须走 `/weapi/v1/cloud/get` 并带 `csrf_token`——
+用 `/api/` 前缀时上游会忽略 offset，永远只回前 10 条。
 
 ### B 站
 

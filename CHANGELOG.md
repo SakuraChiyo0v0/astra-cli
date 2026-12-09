@@ -1,3 +1,31 @@
+## 0.77.1
+
+- `music cloud upload` 判重分支修正：check 接口回的是一串 128 位十六进制内部 id，不是歌曲 id
+  - needUpload=false 且云盘列表里已有同 md5 → 真重复，返回该条目真实 id（哈希放 checkId）
+  - needUpload=false 但列表里没有（文件还在对象存储、条目被删过）→ 不重传字节，重新 info+pub 挂回去
+  - 实测：删掉的云盘歌曲无法靠再传一遍恢复，旧实现会静默什么都不做
+
+## 0.77.0
+
+- `music cloud upload <文件...>`：把本地音频传进网易云音乐云盘
+  - 五步流程：upload/check（md5 判重，已有同文件直接跳过）→ nos/token/alloc → NOS 直传 →
+    upload/cloud/info/v2 → cloud/pub/v2；发布后才会出现在云盘列表
+  - 标题 / 歌手 / 专辑默认读文件标签，读不出再按「歌手 - 歌名」拆文件名；`--song/--artist/--album` 覆盖
+  - 支持 mp3 / flac / m4a / aac / wav / ogg
+  - 实现细节：NOS 直传是 **POST**（不是 PUT）且 `Content-MD5` 必须用 **hex**（上游库的写法，不是 HTTP 规范的 base64）；
+    走原生 fetch 传原始字节，不经过按域代理
+
+## 0.76.0
+
+- 新增 `music cloud`：网易云音乐云盘（我的音乐网盘）列表与批量下载
+  - `music cloud` 列表 + 容量（`--all` 翻页 / `--search` 本地筛选）；返回 total / returned / truncated
+  - `music cloud sync` 整盘或按关键词批量落库，复用 downloadTrack（命名 / 标签 / 歌词规则不变），
+    已在库的按 song id 或指纹跳过；`--dry-run` 只统计
+  - `music cloud rm` 两步确认删除（预览 + 5 分钟一次性令牌）
+  - 实测要点：列表必须 `POST /weapi/v1/cloud/get` 且带 `csrf_token`，走 `/api/` 前缀时 offset 被忽略、
+    永远只回前 10 条；删除 `code=404` 表示这首没删掉（重复删 / 不在云盘），不是接口不存在
+  - 云盘曲目本来就能用 `music get wy:<id>` 单首下载，拿到的是上传的原文件；这次补的是批量入口
+
 ## 0.75.0
 
 - 新增 `xianyu` 域：闲鱼消息只读采集与分析（`stats` / `sessions` / `messages` / `monthly` / `sync`）
