@@ -2088,7 +2088,7 @@ const cloudPutCmd: Command = {
           const temp = path.join(dir, `${Date.now()}-${Math.random().toString(16).slice(2)}.mp3`)
           writeFileSync(temp, container)
           try {
-            const up = await uploadCloudSong(session, { file: temp, song: name, artist: 'astra-payload', album: 'payload', signal })
+            const up = await uploadCloudSong(session, { file: temp, fileName: `${path.parse(file).name}.mp3`, song: name, artist: 'astra-payload', album: 'payload', signal })
             results.push({
               file, name, sizeBytes: payload.length, containerBytes: container.length,
               songId: up.songId, status: up.status,
@@ -2144,7 +2144,7 @@ const cloudFetchCmd: Command = {
     const id = String(positionals[0]).replace(/^wy:/, '')
     if (!/^\d+$/.test(id)) throw invalidInput(`「${id}」不是云盘歌曲 id`, 'id 从 `astra music cloud` 列表里取')
     if (typeof values.out !== 'string' || !values.out.trim()) throw invalidInput('缺少 --out', '例：--out /opt/data/cache/scratch/取回.zip')
-    const raw = await downloadCloudRaw(session, id, signal)
+    const raw = await downloadCloudRaw(session, id, { signal })
     const parsed = parsePayloadContainer(raw)
     if (parsed === null) {
       throw new AstraError('NOT_A_PAYLOAD', `${id} 不是 cloud put 存的文件（看起来是普通歌曲）`, { exitCode: 4, hint: '普通歌曲用 `astra music get wy:' + id + '` 下载' })

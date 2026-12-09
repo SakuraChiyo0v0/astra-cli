@@ -252,14 +252,40 @@ export function parsePayloadContainer(data: Buffer): { header: PayloadHeader; pa
   return { header, payload }
 }
 
-/** 取云盘原文件字节（不走 downloadTrack，那里会写标签、探测音频）。 */
-export async function downloadCloudRaw(session: Session, songId: string, signal?: AbortSignal): Promise<Buffer> {
-  const dl = await eapiPost('/api/cloud/dowonload', { songId }, session, signal)
-  const url = typeof dl.url === 'string' ? dl.url : null
-  if (!url) throw new AstraError('CLOUD_DOWNLOAD_URL_MISSING', `云盘没有返回 ${songId} 的下载地址`, { exitCode: 5 })
-  const response = await fetch(url, { signal })
-  if (!response.ok) throw new AstraError('CLOUD_DOWNLOAD_FAILED', `下载云盘文件失败：HTTP ${response.status}`, { exitCode: 5, retryable: true })
-  return Buffer.from(await response.arrayBuffer())
+/**
+ * 取云盘原文件字节（不走 downloadTrack，那里会写标签、探测音频）。
+ *
+ * 刚上传完的条目不会立刻有下载地址（实测数十秒内 `/api/cloud/dowonload` 回空 url），
+ * 所以要轮询等它 ready，而不是一次失败就放弃。
+ */
+export async function downloadCloudRaw(
+  session: Session,
+  songId: string,
+  options: { signal?: AbortSignal; waitMs?: number; pollMs?: number } = {},
+): Promise<Buffer> {
+  const deadline = Date.now() + (options.waitMs ?? 120_000)
+  const pollMs = options.pollMs ?? 5_000
+  let lastCode: unknown = null
+  for (;;) {
+    const dl = await eapiPost('/api/cloud/dowonload', { songId }, session, options.signal)
+    const url = typeof dl.url === 'string' && dl.url ? dl.url : null
+    lastCode = dl.code ?? null
+    if (url) {
+      const response = await fetch(url, { signal: options.signal })
+      if (response.ok) return Buffer.from(await response.arrayBuffer())
+      if (response.status < 500) {
+        throw new AstraError('CLOUD_DOWNLOAD_FAILED', `下载云盘文件失败：HTTP ${response.status}`, { exitCode: 5, retryable: true })
+      }
+    }
+    if (Date.now() >= deadline) break
+    await new Promise((resolve) => setTimeout(resolve, pollMs))
+  }
+  throw new AstraError('CLOUD_DOWNLOAD_URL_MISSING', `云盘没有返回 ${songId} 的下载地址`, {
+    exitCode: 5,
+    retryable: true,
+    details: { code: lastCode },
+    hint: '刚上传的条目需要一会儿才可下载；稍后重试，或先在客户端里确认这首能被识别',
+  })
 }
 
 /* ------------------------------------------------------------------ */
@@ -329,6 +355,8 @@ async function weapiPostSlow<T extends { code?: number; msg?: string }>(
 
 export interface UploadInput {
   file: string
+  /** 云盘里显示的文件名（不含路径）。不给就用本地文件名。 */
+  fileName?: string
   song?: string
   artist?: string
   album?: string
@@ -376,7 +404,7 @@ export async function uploadCloudSong(session: Session, input: UploadInput): Pro
   const size = statSync(file).size
   const data = readFileSync(file)
   const md5 = createHash('md5').update(data).digest('hex')
-  const fileName = sanitizeFileName(file)
+  const fileName = sanitizeFileName(input.fileName ?? file)
   const tags = readTags(data)
   const fallback = guessFromFileName(file)
   const title = input.song?.trim() || tags.title || fallback.title

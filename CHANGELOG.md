@@ -1,3 +1,13 @@
+## 0.78.3
+
+- `music cloud put` 上传时用原文件名（换成 .mp3 后缀）当云盘文件名，不再暴露临时文件的时间戳名
+
+## 0.78.2
+
+- `music cloud fetch` 会等下载地址就绪（最长 120s，5s 一轮）
+  - 实测刚上传完的条目数十秒内 `/api/cloud/dowonload` 回空 url，旧实现立刻报 CLOUD_DOWNLOAD_URL_MISSING
+  - 5xx 继续轮询，4xx 直接报错不自旋
+
 ## 0.78.1
 
 - 上传 info/v2 改为长超时（180s）并在 409 时给明确原因
