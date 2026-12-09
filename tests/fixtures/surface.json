@@ -748,6 +748,33 @@
       ]
     },
     {
+      "command": "music cloud put",
+      "summary": "把任意文件伪装成音频存进音乐云盘（当网盘用）",
+      "usage": "astra music cloud put <文件...> [--name 显示名]",
+      "options": {
+        "--name <text>": "云盘里的显示名（默认 [文件] 原文件名）"
+      },
+      "notes": [
+        "容器 = 0.3 秒静音 mp3 + 魔数头 + 原始文件；实测下载回来与原文件 md5 完全一致",
+        "这类条目在客户端里显示为无法播放的歌曲，只是存储；网易云可能清理不可播放条目，别放唯一副本",
+        "取回用 `astra music cloud fetch <songId> --out <路径>`，会校验长度与 sha256",
+        "仍然占音乐云盘配额"
+      ]
+    },
+    {
+      "command": "music cloud fetch",
+      "summary": "取回 `cloud put` 存进去的文件（校验长度与 sha256）",
+      "usage": "astra music cloud fetch <songId> --out <文件或目录>",
+      "options": {
+        "--out <path>": "落盘路径：文件，或已存在的目录"
+      },
+      "notes": [
+        "只处理 `cloud put` 存的文件；普通歌曲请用 `music get`",
+        "--out 给已存在的目录时按存进去时的原文件名落盘",
+        "长度或 sha256 对不上直接报错，不会写半截文件"
+      ]
+    },
+    {
       "command": "music covers",
       "summary": "给每张专辑目录补一张 cover.jpg（从文件内嵌封面提取，不联网）",
       "usage": "astra music covers [--dir <路径>] [--verify]",

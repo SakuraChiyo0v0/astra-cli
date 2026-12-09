@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { audioMimeOf, filterCloudSongs, guessFromFileName, humanBytes, listCloudWith, mapCloudSong, sanitizeFileName } from '../src/music/cloud.ts'
+import { audioMimeOf, buildPayloadContainer, filterCloudSongs, guessFromFileName, humanBytes, listCloudWith, mapCloudSong, parsePayloadContainer, sanitizeFileName } from '../src/music/cloud.ts'
 
 test('普通行：取 songId / 歌名 / 歌手 / 大小 / 时间', () => {
   const song = mapCloudSong({
@@ -98,6 +98,45 @@ test('上传：标签缺失时按「歌手 - 歌名」拆文件名', () => {
   assert.deepEqual(guessFromFileName('无名.mp3'), { artist: null, title: '无名' })
   // 歌名里本身带连字符时不拆（没有两侧空格）
   assert.deepEqual(guessFromFileName('Re-for 500.mp3'), { artist: null, title: 'Re-for 500' })
+})
+
+
+test('伪装容器：任意字节进、原样出（含 sha256 与文件名）', () => {
+  const payload = Buffer.from('这是一个不是音频的测试文件\n'.repeat(20))
+  const container = buildPayloadContainer(payload, '测试.txt')
+  // 容器必须是合法 mp3 开头（ID3）
+  assert.equal(container.subarray(0, 3).toString('latin1'), 'ID3')
+  const parsed = parsePayloadContainer(container)
+  assert.ok(parsed && !('error' in parsed))
+  if (!parsed || 'error' in parsed) return
+  assert.equal(parsed.header.name, '测试.txt')
+  assert.equal(parsed.header.size, payload.length)
+  assert.equal(parsed.payload.equals(payload), true)
+})
+
+test('伪装容器：普通音频返回 null（不误判成容器）', () => {
+  assert.equal(parsePayloadContainer(Buffer.from('ID3fake-mp3-bytes')), null)
+})
+
+test('伪装容器：截断或改字节要报错，不能写出半截文件', () => {
+  const payload = Buffer.from('0123456789'.repeat(10))
+  const container = buildPayloadContainer(payload, 'a.bin')
+  const cut = container.subarray(0, container.length - 5)
+  const erased = parsePayloadContainer(cut)
+  assert.ok(erased && 'error' in erased)
+  const tampered = Buffer.from(container)
+  tampered[tampered.length - 1] = (tampered[tampered.length - 1]! + 1) % 256
+  const bad = parsePayloadContainer(tampered)
+  assert.ok(bad && 'error' in bad)
+})
+
+test('伪装容器：载荷里本身含魔数字符串也能正确取最后一段', () => {
+  const tricky = Buffer.from('head ASTRA-PAYLOAD/1 {"name":"x"} not really\nmid')
+  const container = buildPayloadContainer(tricky, 'tricky.bin')
+  const parsed = parsePayloadContainer(container)
+  assert.ok(parsed && !('error' in parsed))
+  if (!parsed || 'error' in parsed) return
+  assert.equal(parsed.payload.equals(tricky), true)
 })
 
 test('翻页：按 hasMore 一路取到底，凑够 count 就停', async () => {

@@ -55,6 +55,8 @@ astra music cloud --all              # 我的音乐云盘：文件列表 + 容�
 astra music cloud sync --dry-run     # 整盘批量下载（已在库跳过）先看数量
 astra music cloud rm <id...>         # 删云盘歌曲（先预览，凭令牌才真删）
 astra music cloud upload 文件.mp3    # 上传到音乐云盘（md5 判重）
+astra music cloud put 任意文件.zip    # 伪装成音频当网盘用（fetch 取回，校验 sha256）
+astra music cloud fetch <songId> --out 取回路径
 ```
 
 取音质是**三条路线择优**：官方账号通道（VIP 能拿 24bit/Hi-Res）→ 洛雪音源（网易云）→ 酷我同曲。

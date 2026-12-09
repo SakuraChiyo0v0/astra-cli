@@ -21,7 +21,7 @@ import { readTags } from '../core/audio-tags.ts'
 import { homePath } from '../core/paths.ts'
 import { AstraError } from '../core/errors.ts'
 import { weapiPost } from './account-api.ts'
-import type { Session } from './auth.ts'
+import { eapiPost, type Session } from './auth.ts'
 
 const PAGE_MAX = 500
 /** 单次列全最多翻几首：只防上游一直返回 hasMore，正常账号远到不了。 */
@@ -185,6 +185,81 @@ export async function listCloudWith(
   return result
 }
 
+
+
+/* ------------------------------------------------------------------ */
+/* 任意文件（伪装成音频）                                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 云盘只收音频，但对象存储这一层**不校验内容**：实测把任意字节追加在一个合法 mp3 后面上传，
+ * `/api/cloud/dowonload` 下回来与原文件 md5 完全一致（167691 字节，逐字节相同）。
+ * 所以可以用它当通用存储：容器 = 0.3s 静音 mp3 + 魔数头 + 原始文件。
+ *
+ * 代价说清楚：
+ * - 这类条目在客户端里显示成「无法播放的歌曲」（player/url 回 404），只是存储不是音乐；
+ * - 网易云随时可能清理不可播放的条目，不适合放唯一副本；
+ * - 仍然占音乐云盘配额（60GB）。
+ */
+
+const PAYLOAD_MAGIC = 'ASTRA-PAYLOAD/1'
+/** 0.3 秒静音 mp3（22050Hz 单声道 32kbps），只为给文件一个合法的音频开头。 */
+const SILENT_MP3 = Buffer.from(
+  'SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAxAAAAAAAAAAAAAAD/80DEAAAAA0gAAAAATEFNRTQuMSAoYWxwaGEgMClVVUxBTUU0LjEgKGFscGhhIDApVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsRbAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUU0LjEgKGFscGhhIDApVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTQuMSAoYWxwaGEgMClVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NCxKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTQuMSAoYWxwaGEgMClVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NAxKQAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FNC4xIChhbHBoYSAwKVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80LEowAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FNC4xIChhbHBoYSAwKVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80DEpAAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUU0LjEgKGFscGhhIDApVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsSjAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUU0LjEgKGFscGhhIDApVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTQuMSAoYWxwaGEgMClVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NCxKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTQuMSAoYWxwaGEgMClVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NAxKQAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FNC4xIChhbHBoYSAwKVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80LEowAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVMQU1FNC4xIChhbHBoYSAwKVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80DEpAAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsSjAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQ==',
+  'base64',
+)
+
+export interface PayloadHeader {
+  name: string
+  size: number
+  sha256: string
+  createdAt: string
+}
+
+function sha256Of(data: Buffer): string {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+/** 原始文件 → 伪音频容器。纯函数，测试直接喂字节。 */
+export function buildPayloadContainer(payload: Buffer, name: string): Buffer {
+  const header: PayloadHeader = { name: path.basename(name), size: payload.length, sha256: sha256Of(payload), createdAt: new Date().toISOString() }
+  return Buffer.concat([SILENT_MP3, Buffer.from(`\n${PAYLOAD_MAGIC} ${JSON.stringify(header)}\n`, 'utf8'), payload])
+}
+
+/**
+ * 容器 → 原始文件。没有魔数返回 null（说明是普通歌曲，不走这条路）；
+ * 魔数在但头损坏 / 长度对不上返回 error，**不要**把半截数据当成文件写出去。
+ */
+export function parsePayloadContainer(data: Buffer): { header: PayloadHeader; payload: Buffer } | { error: string } | null {
+  const marker = Buffer.from(`\n${PAYLOAD_MAGIC} `, 'utf8')
+  const at = data.lastIndexOf(marker)
+  if (at < 0) return null
+  const start = at + marker.length
+  const end = data.indexOf(0x0a, start)
+  if (end < 0) return { error: '头部没有结束换行，文件可能被截断' }
+  let header: PayloadHeader
+  try {
+    header = JSON.parse(data.subarray(start, end).toString('utf8')) as PayloadHeader
+  } catch {
+    return { error: '头部不是合法 JSON，文件可能被截断' }
+  }
+  const payload = data.subarray(end + 1)
+  if (typeof header.size !== 'number' || header.size !== payload.length) {
+    return { error: `长度对不上：头里写 ${String(header.size)}，实际 ${payload.length}` }
+  }
+  if (header.sha256 !== sha256Of(payload)) return { error: 'sha256 对不上，内容被改过或截断' }
+  return { header, payload }
+}
+
+/** 取云盘原文件字节（不走 downloadTrack，那里会写标签、探测音频）。 */
+export async function downloadCloudRaw(session: Session, songId: string, signal?: AbortSignal): Promise<Buffer> {
+  const dl = await eapiPost('/api/cloud/dowonload', { songId }, session, signal)
+  const url = typeof dl.url === 'string' ? dl.url : null
+  if (!url) throw new AstraError('CLOUD_DOWNLOAD_URL_MISSING', `云盘没有返回 ${songId} 的下载地址`, { exitCode: 5 })
+  const response = await fetch(url, { signal })
+  if (!response.ok) throw new AstraError('CLOUD_DOWNLOAD_FAILED', `下载云盘文件失败：HTTP ${response.status}`, { exitCode: 5, retryable: true })
+  return Buffer.from(await response.arrayBuffer())
+}
 
 /* ------------------------------------------------------------------ */
 /* 上传                                                                */

@@ -7,7 +7,8 @@
 import { AstraError, invalidInput } from '../core/errors.ts'
 import { notify } from '../core/notify.ts'
 import { getConfig, setConfig, musicRoot } from '../core/config.ts'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync, readFileSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Command } from '../core/command.ts'
 import { isQuality, type Quality } from './audio.ts'
@@ -29,7 +30,7 @@ import { analyzeTracks, scanLocalFiles } from './audio-features.ts'
 import { parseBpm, pickByVibe } from './vibe.ts'
 import { pruneLanguageGenres, tagFromDiscogs, tagFromMusicBrainz, tagTracks } from './tagging.ts'
 import { jobItemsFor, MUSIC_DOMAIN, qualitySummary } from './jobs.ts'
-import { applyCloudDelete, audioMimeOf, filterCloudSongs, humanBytes, listCloud, prepareCloudDelete, uploadCloudSong } from './cloud.ts'
+import { applyCloudDelete, audioMimeOf, buildPayloadContainer, downloadCloudRaw, filterCloudSongs, humanBytes, listCloud, parsePayloadContainer, prepareCloudDelete, uploadCloudSong } from './cloud.ts'
 import { cancelJob, createJob, getJob, listJobs, resumeJob, runWorker, spawnWorker, statusLabel } from '../core/jobs.ts'
 import { addSource, listSources, loadEnabledSources, orphanScripts, removeSource, setSourceEnabled } from './lx/store.ts'
 import { musicInfoOf } from './resolve.ts'
@@ -2054,6 +2055,115 @@ const cloudUploadCmd: Command = {
   },
 }
 
+
+const cloudPutCmd: Command = {
+  name: 'music cloud put',
+  summary: '把任意文件伪装成音频存进音乐云盘（当网盘用）',
+  usage: 'astra music cloud put <文件...> [--name 显示名]',
+  notes: [
+    '容器 = 0.3 秒静音 mp3 + 魔数头 + 原始文件；实测下载回来与原文件 md5 完全一致',
+    '这类条目在客户端里显示为无法播放的歌曲，只是存储；网易云可能清理不可播放条目，别放唯一副本',
+    '取回用 `astra music cloud fetch <songId> --out <路径>`，会校验长度与 sha256',
+    '仍然占音乐云盘配额',
+  ],
+  options: {
+    name: { type: 'string', description: '云盘里的显示名（默认 [文件] 原文件名）', valueName: 'text' },
+  },
+  minArgs: 1,
+  maxArgs: 50,
+  async run({ positionals, values, signal }) {
+    const status = await accountStatus(signal)
+    const { session } = requireSession(status.userId, signal)
+    const results: Record<string, unknown>[] = []
+    const failed: { file: string; error: string }[] = []
+    const dir = mkdtempSync(path.join(tmpdir(), 'astra-payload-'))
+    try {
+      for (const file of positionals.map((p) => String(p))) {
+        if (signal?.aborted) throw new AstraError('CANCELLED', '已取消', { exitCode: 130 })
+        try {
+          if (!existsSync(file)) throw new AstraError('FILE_NOT_FOUND', `文件不存在：${file}`, { exitCode: 4 })
+          const payload = readFileSync(file)
+          const name = typeof values.name === 'string' ? values.name : `[文件] ${path.basename(file)}`
+          const container = buildPayloadContainer(payload, path.basename(file))
+          const temp = path.join(dir, `${Date.now()}-${Math.random().toString(16).slice(2)}.mp3`)
+          writeFileSync(temp, container)
+          try {
+            const up = await uploadCloudSong(session, { file: temp, song: name, artist: 'astra-payload', album: 'payload', signal })
+            results.push({
+              file, name, sizeBytes: payload.length, containerBytes: container.length,
+              songId: up.songId, status: up.status,
+            })
+          } finally {
+            rmSync(temp, { force: true })
+          }
+        } catch (err) {
+          failed.push({ file, error: (err as Error).message })
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    return {
+      data: {
+        total: positionals.length,
+        stored: results.filter((r) => r.status === 'uploaded' || r.status === 'already_in_cloud').length,
+        failedCount: failed.length,
+        results,
+        failed,
+      },
+      table: {
+        headers: ['文件', '大小', 'songId', '结果'],
+        rows: [
+          ...results.map((r) => [path.basename(String(r.file)), humanBytes(Number(r.sizeBytes)) ?? '-', String(r.songId ?? '-'), r.status === 'uploaded' ? '已存' : '云盘已有']),
+          ...failed.map((f) => [path.basename(f.file), '-', '-', `失败：${f.error.slice(0, 40)}`]),
+        ],
+      },
+    }
+  },
+}
+
+const cloudFetchCmd: Command = {
+  name: 'music cloud fetch',
+  summary: '取回 `cloud put` 存进去的文件（校验长度与 sha256）',
+  usage: 'astra music cloud fetch <songId> --out <文件或目录>',
+  notes: [
+    '只处理 `cloud put` 存的文件；普通歌曲请用 `music get`',
+    '--out 给已存在的目录时按存进去时的原文件名落盘',
+    '长度或 sha256 对不上直接报错，不会写半截文件',
+  ],
+  options: {
+    out: { type: 'string', description: '落盘路径：文件，或已存在的目录', valueName: 'path' },
+  },
+  minArgs: 1,
+  maxArgs: 1,
+  async run({ positionals, values, signal }) {
+    const status = await accountStatus(signal)
+    const { session } = requireSession(status.userId, signal)
+    const id = String(positionals[0]).replace(/^wy:/, '')
+    if (!/^\d+$/.test(id)) throw invalidInput(`「${id}」不是云盘歌曲 id`, 'id 从 `astra music cloud` 列表里取')
+    if (typeof values.out !== 'string' || !values.out.trim()) throw invalidInput('缺少 --out', '例：--out /opt/data/cache/scratch/取回.zip')
+    const raw = await downloadCloudRaw(session, id, signal)
+    const parsed = parsePayloadContainer(raw)
+    if (parsed === null) {
+      throw new AstraError('NOT_A_PAYLOAD', `${id} 不是 cloud put 存的文件（看起来是普通歌曲）`, { exitCode: 4, hint: '普通歌曲用 `astra music get wy:' + id + '` 下载' })
+    }
+    if ('error' in parsed) throw new AstraError('PAYLOAD_CORRUPT', `容器损坏：${parsed.error}`, { exitCode: 5 })
+    let out = values.out
+    if (existsSync(out) && statSync(out).isDirectory()) out = path.join(out, parsed.header.name)
+    writeFileSync(out, parsed.payload)
+    return {
+      data: {
+        songId: id,
+        name: parsed.header.name,
+        sizeBytes: parsed.payload.length,
+        sha256: parsed.header.sha256,
+        storedAt: parsed.header.createdAt,
+        path: path.resolve(out),
+      },
+    }
+  },
+}
+
 export const musicCommands: Command[] = [
   get, search, info, batch, have, forget, templateCmd, lyricCmd,
   job, jobs, jobCancel, jobResume, worker,
@@ -2061,6 +2171,6 @@ export const musicCommands: Command[] = [
   subscribeAdd, subscribeList, subscribeSet, subscribeRemove, subscribeRun,
   sourceList, sourceAdd, sourceRemove, sourceToggle(true), sourceToggle(false), sourceTest,
   playlistCreate, playlistAdd, playlistRemove, playlistRename, playlistDelete, commentsCmd,
-  recentCmd, chartsCmd, fmCmd, analyzeCmd, vibeCmd, tagCmd, cloudCmd, cloudSyncCmd, cloudRemoveCmd, cloudUploadCmd,
+  recentCmd, chartsCmd, fmCmd, analyzeCmd, vibeCmd, tagCmd, cloudCmd, cloudSyncCmd, cloudRemoveCmd, cloudUploadCmd, cloudPutCmd, cloudFetchCmd,
   coversCmd, m3uCmd, retag,
 ]
