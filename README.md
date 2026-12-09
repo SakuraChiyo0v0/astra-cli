@@ -59,6 +59,8 @@ astra music cloud put 任意文件.zip    # 伪装成音频当网盘用（fetch 
 astra music cloud fetch <songId> --out 取回路径
 ```
 
+伪装存储有单文件上限：实测 55MB 可传、60MB 起被网易云拒（`409 音频解析失败`），按 ≤50MB 规划。
+
 取音质是**三条路线择优**：官方账号通道（VIP 能拿 24bit/Hi-Res）→ 洛雪音源（网易云）→ 酷我同曲。
 音质只信实测字节，不信档位名；写法按采样率 > 位深 > 码率比较。
 

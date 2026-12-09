@@ -142,6 +142,9 @@ astra music cloud fetch <id> --out 取回路径
   头里有文件名 / 长度 / sha256，`fetch` 校验不过就不落盘
 - 伪装条目在客户端里是「无法播放的歌曲」（player/url 回 404），且**网易云可能清理不可播放条目**，
   只当临时中转，别放唯一副本；仍旧占 60GB 配额
+- **单文件实测上限**：0.3MB / 2MB / 10MB / 25MB / 40MB / 50MB / 55MB / 58MB 全部可传且能原样取回；
+  **60MB 起被拒**（`409 上传文件的音频解析失败`，或网关直接回 HTML）。建议 ≤50MB
+- info/v2 在服务端要解析音频：50MB 约 25–30s，**必须用 180s 超时**，15s 会把成功当失败
 - 普通歌曲不要用 `fetch`（会回 `NOT_A_PAYLOAD`），走 `music get`
 
 - 列表是 **`POST /weapi/v1/cloud/get` + `csrf_token`**，不是 `/api/v1/cloud/get`：后者照样回 200、`count` 也对，

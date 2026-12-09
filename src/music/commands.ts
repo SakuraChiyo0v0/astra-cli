@@ -2103,6 +2103,7 @@ const cloudPutCmd: Command = {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+    const big = results.filter((r) => Number(r.sizeBytes) > 50 * 1024 * 1024).map((r) => String(r.file))
     return {
       data: {
         total: positionals.length,
@@ -2111,6 +2112,7 @@ const cloudPutCmd: Command = {
         results,
         failed,
       },
+      warnings: big.length > 0 ? [`这些文件超过 50MB，接近网易云解析上限（实测 60MB 起会被拒）：${big.join(', ')}`] : [],
       table: {
         headers: ['文件', '大小', 'songId', '结果'],
         rows: [

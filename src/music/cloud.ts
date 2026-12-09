@@ -21,6 +21,7 @@ import { readTags } from '../core/audio-tags.ts'
 import { homePath } from '../core/paths.ts'
 import { AstraError } from '../core/errors.ts'
 import { weapiPost } from './account-api.ts'
+import { weapiEncrypt } from './crypto.ts'
 import { eapiPost, type Session } from './auth.ts'
 
 const PAGE_MAX = 500
@@ -292,6 +293,40 @@ export function guessFromFileName(file: string): { title: string; artist: string
   return hit ? { artist: hit[1]!.trim() || null, title: hit[2]!.trim() } : { title: base, artist: null }
 }
 
+
+/** 上传相关的 weapi 调用要更长超时：info/v2 会在服务端解析音频，50MB 实测要 25–30s。 */
+async function weapiPostSlow<T extends { code?: number; msg?: string }>(
+  apiPath: string,
+  payload: Record<string, unknown>,
+  session: Session,
+  timeoutMs = 180_000,
+): Promise<T> {
+  const { params, encSecKey } = weapiEncrypt(payload)
+  const response = await httpRequest(`https://music.163.com${apiPath}`, {
+    method: 'POST',
+    headers: {
+      'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) NeteaseMusicDesktop/2.3.17.1034',
+      'content-type': 'application/x-www-form-urlencoded',
+      accept: 'application/json',
+      referer: 'https://music.163.com/',
+      origin: 'https://music.163.com',
+      cookie: session.cookie,
+    },
+    body: new URLSearchParams({ params, encSecKey }).toString(),
+    timeoutMs,
+    retries: 0,
+  })
+  const text = await response.text()
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    throw new AstraError('NETEASE_BAD_RESPONSE', `网易云返回了非 JSON 内容（HTTP ${response.status}）`, {
+      exitCode: 5,
+      hint: '大概率是文件超过单文件上限被网关拦了；实测 ≤55MB 可传',
+    })
+  }
+}
+
 export interface UploadInput {
   file: string
   song?: string
@@ -427,7 +462,7 @@ export async function uploadCloudSong(session: Session, input: UploadInput): Pro
   resourceId = alloc.result?.resourceId ?? ''
   }
 
-  const info = await weapiPost<{ code?: number; songId?: string | number }>(
+  const info = await weapiPostSlow<{ code?: number; songId?: string | number; msg?: string }>(
     '/weapi/upload/cloud/info/v2',
     {
       md5,
@@ -441,8 +476,14 @@ export async function uploadCloudSong(session: Session, input: UploadInput): Pro
       csrf_token: csrf,
     },
     session,
-    input.signal,
+    180_000,
   )
+  if (info.code === 409) {
+    throw new AstraError('UPLOAD_AUDIO_PARSE_FAILED', '网易云解析音频失败（409）：伪装的负载太大，或文件本身不是有效音频', {
+      exitCode: 5,
+      hint: '实测 ≤55MB 可传，60MB 起会被拒；普通歌曲也受这个上限约束',
+    })
+  }
   const songId = info.songId
   if (songId === undefined || songId === null) {
     throw new AstraError('UPLOAD_INFO_FAILED', '文件传上去了，但云盘没有返回歌曲 id', {
