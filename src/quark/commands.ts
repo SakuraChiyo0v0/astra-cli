@@ -36,6 +36,7 @@ import {
   downloadToFile,
   downloadUrls,
   openShare,
+  resolveSavedFid,
   parseShareUrl,
   saveShare,
   walkShare,
@@ -161,8 +162,8 @@ async function pullFiles(
         const urls = await withSaveLock(async () => {
           const taskId = await saveShare(share, [item], options.signal)
           const fids = await waitSaveTask(taskId, options.signal)
-          newFid = fids[0]
-          if (!newFid) throw new Error('转存没有返回 fid')
+          if (!fids[0]) throw new Error('转存没有返回 fid')
+          newFid = await resolveSavedFid(item.name, fids[0], options.signal)
           return downloadUrls([newFid], options.signal)
         })
         const url = urls.get(newFid!)
@@ -199,8 +200,8 @@ async function pullFiles(
       try {
         const taskId = await saveShare(share, [item], options.signal)
         const fids = await waitSaveTask(taskId, options.signal)
-        fid = fids[0]
-        if (!fid) throw new Error('转存没有返回 fid')
+        if (!fids[0]) throw new Error('转存没有返回 fid')
+        fid = await resolveSavedFid(item.name, fids[0], options.signal)
         const urls = await downloadUrls([fid], options.signal)
         const url = urls.get(fid)
         if (!url) throw new Error('没拿到直链')

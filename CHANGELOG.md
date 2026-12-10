@@ -1,3 +1,21 @@
+## 0.78.6
+
+### 修了什么
+
+- `quark get` 直链下载 412：CDN 会校验请求头与签名时的一致性，带 `Referer` 反而被判签名不符
+  （实测同一 URL：带 referer 412，只带 UA+Cookie 200）。下载阶段去掉 referer。
+## 0.78.5
+
+### 修了什么
+
+- `quark get` 转存后取直链回 21001：转存任务报完成时根目录可能还查不到该 fid，新增 `resolveSavedFid()`
+  按 fid / 文件名回查 root 列表（最多 15 次 × 1.2s）再取直链，替代原先只靠 `downloadUrls` 盲目重试。
+## 0.78.4
+
+### 修了什么
+
+- `quark get` 直链下载稳定 412：直链 CDN 只认签名时的凭据组合，客户端 UA（`quark-cloud-drive/...`）在
+  2026-12-10 实测被拒，换浏览器 UA + 同 cookie + referer 立刻 200。API 取直链仍用客户端 UA（大文件体积限制）。
 ## 0.78.3
 
 - `music cloud put` 上传时用原文件名（换成 .mp3 后缀）当云盘文件名，不再暴露临时文件的时间戳名

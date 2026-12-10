@@ -241,6 +241,28 @@ export async function waitSaveTask(taskId: string, signal?: AbortSignal, timeout
   throw new AstraError('QUARK_SAVE_TIMEOUT', '转存任务超时（120s）', { exitCode: 5, retryable: true })
 }
 
+/** 转存任务报完成时，自己网盘根目录里可能还查不到这个 fid（后续取直链回 21001）。
+ *  按 fid 或文件名回查 root 列表，直到出现——比盲目重试 downloadUrls 更可靠。 */
+export async function resolveSavedFid(
+  name: string,
+  fid: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  for (let attempt = 0; attempt < 15; attempt += 1) {
+    try {
+      const list = await listDriveOnce('0', signal)
+      const byFid = list.find((x) => x.fid === fid)
+      if (byFid?.fid) return byFid.fid
+      const byName = list.find((x) => x.file_name === name)
+      if (byName?.fid) return byName.fid
+    } catch {
+      /* 列表失败当作还没就绪，继续等 */
+    }
+    await new Promise((r) => setTimeout(r, 1200))
+  }
+  return fid
+}
+
 /** 取直链，必须用 CLIENT_UA。转存刚完成时 fid 可能还没就绪（21001），要重试。 */
 export async function downloadUrls(fids: string[], signal?: AbortSignal): Promise<Map<string, string>> {
   // 并发转存时 fid 就绪更慢（实测两个任务并行时另一个要等 10s+），重试窗口给足
@@ -377,8 +399,9 @@ export async function downloadToFile(
   const cookie = loadQuarkCookie()
   const response = await httpRequest(url, {
     headers: {
-      'user-agent': CLIENT_UA,
-      referer: REFERER,
+      // 直链 CDN 只认签名时那套凭据；实测浏览器 UA 能过、客户端 UA 反而回 412
+      // （2026-12-10：同一 URL 用 CLIENT_UA 稳定 412，换浏览器 UA + 同 cookie 立刻 200）
+      'user-agent': BROWSER_UA,
       // CDN 会校验 cookie，缺了直接 412
       ...(cookie ? { cookie } : {}),
     },
