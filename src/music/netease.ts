@@ -155,8 +155,15 @@ export async function searchSongs(keyword: string, limit: number, offset = 0, si
 /** 批量详情。一次最多 500 个，超出自动分批。缺失的 id 不报错，由调用方比对。 */
 export async function songDetails(ids: string[], signal?: AbortSignal): Promise<Track[]> {
   const out: Track[] = []
-  for (let i = 0; i < ids.length; i += 500) {
-    const batch = ids.slice(i, i + 500).map((id) => ({ id: Number(id) }))
+  // 红心/歌单里会混进非纯数字 ID（播客、云盘、已下架条目）。以前直接 Number(id) 得 NaN，
+  // 整个批次变成 `{"id":null}`，网易云回 400「请求解析失败」，导致整张歌单的详情全挂。
+  // 这里先滤掉不合法的，坏条目由调用方按「缺失 id」处理，不连累同批的其他歌。
+  const clean = ids.map((x) => String(x).trim()).filter((x) => new RegExp('^[0-9]+$').test(x))
+  // 批次不能按网易云文档的 500 来：c 参数走 GET query，500 个 id 的 URL 约 14 KB，
+  // 实测超过 ~4 KB 就会被网关拒成 400「请求解析失败」（红心几千首时整条订阅全挂）。
+  // 100 个一批约 2.9 KB，实测稳定 200。
+  for (let i = 0; i < clean.length; i += 100) {
+    const batch = clean.slice(i, i + 100).map((id) => ({ id: Number(id) }))
     const body = await get<CodeBody & { songs?: RawSong[] }>(`/api/v3/song/detail?c=${encodeURIComponent(JSON.stringify(batch))}`, '歌曲详情', signal)
     out.push(...(body.songs ?? []).map(toTrack))
   }

@@ -467,7 +467,18 @@ const idleWorker: Command = {
 
     // 网络瞬断（代理 reload、切节点、丢包）不该直接要了进程的命：
     // 先按 10s/30s/60s 退避重连，三次都失败才退出，让看门狗接手。
-    client.on('error', (err) => {
+    client.on('error', (err: any) => {
+      // LoggedInElsewhere(6)：同一账号正在另一台设备上登录（常见是本机 PC 的 Steam 客户端）。
+      // 这时候重试毫无意义——每次 logOn 都会把 PC 上的会话顶掉，Steam 右下角就会不停
+      // 弹「已在别处登录」并狂闪。直接退出（status=blocked），等 PC 下线再挂。
+      const eresult = err?.eresult ?? err?.result
+      if (eresult === 6 || /LoggedInElsewhere/i.test(String(err?.message ?? ''))) {
+        writeState('idle', {
+          status: 'blocked',
+          error: 'LoggedInElsewhere：账号在另一台设备上（多半是 PC 的 Steam），本次不再重试',
+        })
+        process.exit(0)
+      }
       const wait = idleRetryDelay(errorRetries)
       if (wait === null) {
         writeState('idle', { status: 'failed', error: err.message })
