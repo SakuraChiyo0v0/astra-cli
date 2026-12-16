@@ -12,6 +12,7 @@
 const OAUTH_HOST = 'account-public-service-prod03.ol.epicgames.com';
 const LIBRARY_HOST = 'library-service.live.use1a.on.epicgames.com';
 const FREE_HOST = 'store-site-backend-static.ak.epicgames.com';
+const CATALOG_HOST = 'catalog-public-service-prod06.ol.epicgames.com';
 
 // Epic 启动器的公开 client（Legendary 同源），仅用于 oauth/token 的 Basic 认证
 const CLIENT_BASIC = Buffer.from(
@@ -112,7 +113,7 @@ export async function library(session: EpicSession, maxPages = 40): Promise<Epic
       const meta = r?.metadata ?? {};
       out.push({
         appName: r?.appName ?? meta?.mainGameItem?.releaseInfo?.[0]?.appId ?? '',
-        title: meta?.title ?? r?.productId ?? '',
+        title: meta?.title ?? '',
         namespace: r?.namespace ?? '',
         catalogItemId: r?.catalogItemId ?? '',
         platform: r?.platform,
@@ -122,7 +123,32 @@ export async function library(session: EpicSession, maxPages = 40): Promise<Epic
     cursor = data?.responseMetadata?.nextCursor || data?.nextCursor;
     if (!cursor || records.length === 0) break;
   }
+  // includeMetadata=true 实测不回 metadata（全是 null），title 要单独走 catalog 接口补。
+  // 并发补，失败的留空不影响整条。
+  const need = out.filter((g) => !g.title && g.namespace && g.catalogItemId);
+  const LIMIT = 6;
+  for (let i = 0; i < need.length; i += LIMIT) {
+    const batch = need.slice(i, i + LIMIT);
+    await Promise.all(
+      batch.map(async (g) => {
+        try {
+          g.title = await catalogTitle(session, g.namespace, g.catalogItemId);
+        } catch {
+          /* 单个失败留空 */
+        }
+      }),
+    );
+  }
   return out;
+}
+
+/** catalog 取游戏名：includeMetadata 不回 metadata，只能逐条查。 */
+async function catalogTitle(session: EpicSession, namespace: string, catalogItemId: string): Promise<string> {
+  const data = await getJson(
+    `https://${CATALOG_HOST}/catalog/api/shared/namespace/${namespace}/items/${catalogItemId}`,
+    session.accessToken,
+  );
+  return String(data?.title ?? '');
 }
 
 /** 游玩时长：按 accountId 取全部（Legendary 未实现，Epic 该口存在）。 */

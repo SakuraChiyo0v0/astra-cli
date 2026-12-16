@@ -1,3 +1,8 @@
+## 0.79.1
+
+- `epic library` 修标题：`includeMetadata=true` 实测不回 metadata（全是 null），
+  改为逐条查 catalog 接口补游戏名（并发 6）。此前列出来的是 `prod-fn`/GUID。
+
 ## 0.79.0
 
 - 新增 `epic` 域：Epic 游戏库只读查询（`auth` / `login` / `logout` / `library` / `free`）。
