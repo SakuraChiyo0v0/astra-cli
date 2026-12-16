@@ -1,3 +1,9 @@
+## 0.79.0
+
+- 新增 `epic` 域：Epic 游戏库只读查询（`auth` / `login` / `logout` / `library` / `free`）。
+  用来避免「Epic 送过、Steam 又买一份」；端点与公开 launcher client 取自 Legendary，不依赖其运行时。
+- `epic free` 免登录，列本周/即将免费游戏。
+
 ## 0.78.6
 
 ### 修了什么

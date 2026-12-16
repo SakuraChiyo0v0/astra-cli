@@ -1460,6 +1460,54 @@
       ]
     },
     {
+      "command": "epic auth",
+      "summary": "看 Epic 授权状态 + 授权链接",
+      "usage": "astra epic auth",
+      "options": {},
+      "notes": [
+        "只读能力：查游戏库、时长、本周免费；不做任何领取/下单"
+      ]
+    },
+    {
+      "command": "epic login",
+      "summary": "用授权码登录 Epic（存 access token，600）",
+      "usage": "astra epic login <code|重定向URL>",
+      "options": {},
+      "notes": [
+        "浏览器打开 `astra epic auth` 给的链接，登录后地址栏 URL 整条粘过来即可"
+      ]
+    },
+    {
+      "command": "epic logout",
+      "summary": "清除 Epic 本地凭证",
+      "usage": "astra epic logout",
+      "options": {}
+    },
+    {
+      "command": "epic library",
+      "summary": "我 Epic 库里有哪些游戏（含时长）",
+      "usage": "astra epic library [--search 关键词] [--limit 50]",
+      "options": {
+        "--search <text>": "只看名字包含这个词的",
+        "--limit <n>": "默认 50"
+      },
+      "notes": [
+        "需要 `astra epic login`；报数用 total，不是 returned"
+      ]
+    },
+    {
+      "command": "epic free",
+      "summary": "Epic 本周免费游戏（免登录）",
+      "usage": "astra epic free [--locale zh-CN] [--country CN]",
+      "options": {
+        "--locale <locale>": "默认 zh-CN",
+        "--country <country>": "默认 CN"
+      },
+      "notes": [
+        "只列当前/即将免费；领取要自己在商店页点，本命令不下单"
+      ]
+    },
+    {
       "command": "steam auth",
       "summary": "看 Steam 凭据状态（key 只显示指纹）",
       "usage": "astra steam auth",

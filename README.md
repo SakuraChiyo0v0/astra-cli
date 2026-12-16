@@ -153,6 +153,22 @@ astra steam doctor                            # 网络 / 代理 / 凭据自检
 补名字和价格要查 `store.steampowered.com`，那个域名必须走代理。
 `steamcommunity.com`（库存）也走代理 —— 库存接口对共享代理 IP 限流很严，会 429。
 
+### Epic
+
+只读查询自己的 Epic 游戏库：**买 Steam 前先查一遍，避免 Epic 送过、Steam 又买一份**。
+不做领取、不下单、不改账号任何写操作。
+
+```sh
+astra epic auth                      # 授权状态 + 授权链接（浏览器登录一次）
+astra epic login <code|重定向URL>     # 用授权码换 token，存 <ASTRA_HOME>/epic.json（600）
+astra epic library --search 关键词     # 我有哪些游戏 + 时长（--table 看表）
+astra epic free                      # 本周免费游戏（免登录）
+astra epic logout                    # 清本地凭证
+```
+
+端点与公开 launcher client 取自 Legendary（第三方 Epic 启动器），不依赖其运行时。
+`library` 的时长走 Epic 的 playtime 接口，取不到时留空、不影响列库。
+
 ### 闲鱼
 
 只读采集自己的闲鱼消息（会话 / 消息 / 按月趋势），不做发消息、擦亮、下架这类写操作。
