@@ -12,6 +12,7 @@ export const DOMAINS: DomainEntry[] = [
   { name: 'music', load: async () => (await import('./music/manifest.ts')).domain },
   { name: 'bili', load: async () => (await import('./bili/manifest.ts')).domain },
   { name: 'media', load: async () => (await import('./media/manifest.ts')).domain },
+  { name: 'beatsaver', load: async () => (await import('./beatsaver/manifest.ts')).domain },
   { name: 'epic', load: async () => (await import('./epic/manifest.ts')).domain },
   { name: 'steam', load: async () => (await import('./steam/manifest.ts')).domain },
   { name: 'vr', load: async () => (await import('./vr/manifest.ts')).domain },

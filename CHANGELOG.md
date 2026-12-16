@@ -1,3 +1,9 @@
+## 0.80.0
+
+- 新增 `beatsaver` 域：Beat Saber 地图查询（`search` / `latest` / `info`）。
+  vr-s.net 只是前端，数据走 BeatSaver 公开 API（api.beatsaver.com，免登录、无人机验证）；
+  `id` 就是游戏里输入的码。只做查询，不做下载/上传/账号写操作。
+
 ## 0.79.2
 
 - `epic library` 修时长：playtime 接口实测返回 `[{artifactId, totalTime(秒)}]` 数组，

@@ -1460,6 +1460,40 @@
       ]
     },
     {
+      "command": "beatsaver search",
+      "summary": "按歌名搜地图，返回游戏里输入的码",
+      "usage": "astra beatsaver search <歌名> [--sort Rating|Latest|Relevance] [--page 0]",
+      "options": {
+        "--sort <order>": "Rating（默认）/ Latest / Relevance",
+        "--page <n>": "页码，从 0 起",
+        "--limit <n>": "默认 20"
+      },
+      "notes": [
+        "数据来自 BeatSaver 公开 API（vr-s.net 只是它的前端），免登录",
+        "报数用 returned；id 就是游戏里输入的码"
+      ]
+    },
+    {
+      "command": "beatsaver latest",
+      "summary": "最新上传的地图",
+      "usage": "astra beatsaver latest [--limit 20]",
+      "options": {
+        "--limit <n>": "默认 20"
+      },
+      "notes": [
+        "报数用 returned；id 就是游戏里输入的码"
+      ]
+    },
+    {
+      "command": "beatsaver info",
+      "summary": "按码看单张地图详情",
+      "usage": "astra beatsaver info <码>",
+      "options": {},
+      "notes": [
+        "码就是 `beatsaver search` 返回的 id"
+      ]
+    },
+    {
       "command": "epic auth",
       "summary": "看 Epic 授权状态 + 授权链接",
       "usage": "astra epic auth",

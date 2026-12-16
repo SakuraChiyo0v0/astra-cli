@@ -153,6 +153,17 @@ astra steam doctor                            # 网络 / 代理 / 凭据自检
 补名字和价格要查 `store.steampowered.com`，那个域名必须走代理。
 `steamcommunity.com`（库存）也走代理 —— 库存接口对共享代理 IP 限流很严，会 429。
 
+### BeatSaver
+
+Beat Saber 地图查询：`id` 就是游戏里输入的那个码。数据来自 BeatSaver 公开 API（vr-s.net 只是它的前端），
+免登录、无人机验证。只做查询，不做下载/上传/账号写操作。
+
+```sh
+astra beatsaver search <歌名>        # 按歌名搜，返回码清单（--sort Rating|Latest）
+astra beatsaver latest               # 最新上传的地图
+astra beatsaver info <码>            # 单张详情
+```
+
 ### Epic
 
 只读查询自己的 Epic 游戏库：**买 Steam 前先查一遍，避免 Epic 送过、Steam 又买一份**。
