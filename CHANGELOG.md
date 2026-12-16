@@ -1,3 +1,8 @@
+## 0.79.2
+
+- `epic library` 修时长：playtime 接口实测返回 `[{artifactId, totalTime(秒)}]` 数组，
+  按秒换算成分钟并以 artifactId 对齐 appName。此前的 dict 假设让时长全 0。
+
 ## 0.79.1
 
 - `epic library` 修标题：`includeMetadata=true` 实测不回 metadata（全是 null），

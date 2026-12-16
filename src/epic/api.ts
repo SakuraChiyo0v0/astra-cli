@@ -151,7 +151,9 @@ async function catalogTitle(session: EpicSession, namespace: string, catalogItem
   return String(data?.title ?? '');
 }
 
-/** 游玩时长：按 accountId 取全部（Legendary 未实现，Epic 该口存在）。 */
+/** 游玩时长：GET .../playtime/account/<id>/all，返回数组 [{artifactId, totalTime(秒)}]。
+ *  Legendary 未实现这条口，字段是实测出来的：totalTime 单位是秒、artifactId 对应
+ *  library 记录的 appName（GUID 形态）。 */
 export async function playtimes(session: EpicSession): Promise<Record<string, number>> {
   try {
     const data = await getJson(
@@ -159,13 +161,15 @@ export async function playtimes(session: EpicSession): Promise<Record<string, nu
       session.accessToken,
     );
     const out: Record<string, number> = {};
-    for (const [k, v] of Object.entries(data ?? {})) {
-      out[k] = Number(v) || 0;
+    const list = Array.isArray(data) ? data : Object.values(data ?? {});
+    for (const it of list as any[]) {
+      const key = String(it?.artifactId ?? it?.appName ?? '');
+      if (!key) continue;
+      out[key] = Math.round((Number(it?.totalTime) || 0) / 60); // 秒 → 分钟
     }
     return out;
   } catch {
-    // 上游没有这条口时不让 library 整条挂掉，时长留空即可
-    return {};
+    return {}; // 上游没有这条口时不让 library 整条挂掉
   }
 }
 
