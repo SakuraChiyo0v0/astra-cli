@@ -1,0 +1,662 @@
+#!/usr/bin/env node
+/**
+ * 解压后从本目录读取已签名的宿主及离线包。此脚本单独分发，只使用 Node 内置模块。
+ * 先用可信源码中的 verify-release 核验下载内容，不要执行未认证的升级器。
+ */
+import { spawnSync } from 'node:child_process'
+import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto'
+import {
+  closeSync,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+
+const version = '2.0.0',
+  prior = '0.93.0'
+const trustedPrior = {
+  stub: '2e069ba45f75c11677448bb7e7f660914cd03b6966420a938cb590a3942ce2db',
+  tree: '987b33996d3a1f57e036f935b0c155f4c2a398da67ec833872a1e59c7c1a4ea8',
+}
+const issuer = {
+  keyId: 'b4b6bceb96f8b0280a3c445d8126c158d23c9d238d1e7a4d9290679455bbacde',
+  spki: 'MCowBQYDK2VwAyEAxv53Le2R7KEya8vaYMnnqfrTPe5eXIZAYXjS+y3j9sI=',
+}
+const self = fileURLToPath(import.meta.url),
+  source = dirname(self)
+const hash = (input) => createHash('sha256').update(input).digest('hex')
+const fingerprint = (doc) => hash(JSON.stringify(doc))
+const digest = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+const stat = (file) => lstatSync(file, { throwIfNoEntry: false })
+const dirExists = (name) => stat(name)?.isDirectory()
+const isEmpty = (dir) => !stat(dir) || (dirExists(dir) && readdirSync(dir).length === 0)
+const entry = (dir) => join(dir, 'astra.mjs')
+const release = (dir, v = version) => join(dir, 'releases', v)
+const program = (dir) => entry(release(dir))
+const matches = (left, right) => relative(left, right) === ''
+const dataPath = (dir) => (process.platform === 'win32' ? dir.toLowerCase() : dir)
+const codes = {
+  INVALID_INPUT:
+    '需指定绝对路径 --signature、--target、--home，并选用 --dry-run 或 --accept-plan <摘要>，请核对升级选项和环境',
+  UPGRADE_PATH: '升级目录存在链接、类型错误、重叠、归属不一致或路径越界',
+  UPGRADE_SIGNATURE: '签名或发布者不符，请重新获取同一版本的官方资产',
+  UPGRADE_INTEGRITY: '升级脚本、入口、宿主、插件索引或旧执行器摘要不符',
+  UPGRADE_INELIGIBLE: '目标不是空白实例或受支持的官方安装，已有数据、授权和入口将保留',
+  UPGRADE_STALE: '计划与当前环境不一致，请重新预览并复核',
+  UPGRADE_BUSY: '存在执行中的任务、调度或安装锁，请待其完成后重新预览',
+  UPGRADE_BLOCKED: '存在无法安全切换的任务、插件或身份，请先核对当前实例',
+  UPGRADE_CLI: '宿主预检或安装失败，请用原身份检查本机数据库、插件和磁盘',
+  UPGRADE_IO: '读写失败，请检查权限和磁盘空间，保留已有文件后重新预览',
+}
+class Problem extends Error {
+  constructor(code, causeCode) {
+    super(codes[code])
+    this.code = code
+    this.causeCode = causeCode
+  }
+}
+function check(condition, code = 'UPGRADE_INTEGRITY', causeCode) {
+  if (!condition) throw new Problem(code, causeCode)
+}
+function inside(parent, child) {
+  const rel = relative(parent, child)
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep))
+}
+// 拒绝路径中的符号链接、Windows junction 和非目录祖先。不存在的子目录只能在确认后创建。
+function safeDir(path) {
+  const dir = resolve(path)
+  let current = dir
+  while (true) {
+    const meta = stat(current)
+    if (meta) {
+      check(
+        meta.isDirectory() && !meta.isSymbolicLink() && matches(current, realpathSync.native(current)),
+        'UPGRADE_PATH',
+      )
+      break
+    }
+    check(current !== dirname(current), 'UPGRADE_PATH')
+    current = dirname(current)
+  }
+  return dir
+}
+function bytes(file, limit = 16 * 1024 * 1024) {
+  const info = stat(file)
+  check(info?.isFile() && !info.isSymbolicLink() && info.size <= limit)
+  return readFileSync(file)
+}
+function signed(file) {
+  try {
+    const box = JSON.parse(bytes(file, 65536))
+    const raw = Buffer.from(box.signed, 'base64'),
+      sig = Buffer.from(box.signature, 'base64'),
+      der = Buffer.from(issuer.spki, 'base64')
+    const key = createPublicKey({ key: der, type: 'spki', format: 'der' })
+    check(
+      box.schemaVersion === 1 &&
+        box.keyId === issuer.keyId &&
+        hash(der) === issuer.keyId &&
+        key.asymmetricKeyType === 'ed25519' &&
+        sig.length === 64 &&
+        sig.toString('base64') === box.signature &&
+        raw.toString('base64') === box.signed &&
+        verify(null, Buffer.concat([Buffer.from('astra-cli-release/v1\n'), raw]), key, sig),
+    )
+    const doc = JSON.parse(raw)
+    check(
+      doc.repository === 'SakuraChiyo0v0/astra-cli' &&
+        doc.version === version &&
+        digest(doc.assets['upgrade.mjs']) &&
+        digest(doc.coreTree) &&
+        digest(doc.stubSha256) &&
+        Number.isSafeInteger(doc.plugins.sequence) &&
+        doc.plugins.sequence >= 3 &&
+        digest(doc.plugins.indexSha256),
+    )
+    return doc
+  } catch {
+    throw new Problem('UPGRADE_SIGNATURE')
+  }
+}
+function tree(root, proof) {
+  safeDir(root)
+  check(dirExists(root))
+  const files = new Map()
+  let size = 0
+  function visit(prefix) {
+    for (const f of readdirSync(join(root, prefix), { withFileTypes: true })) {
+      if (f.isDirectory() && prefix === '' && f.name === 'chunks') {
+        visit('chunks/')
+        continue
+      }
+      check(f.isFile() && /^[a-zA-Z0-9_.-]+\.(mjs|json)$/.test(f.name))
+      const name = prefix + f.name,
+        content = bytes(join(root, name))
+      size += content.length
+      check(files.size < 1024 && size <= 64 * 1024 * 1024)
+      files.set(name, content)
+    }
+  }
+  visit('')
+  check(
+    files.has('astra.mjs') &&
+      hash(
+        [...files.keys()]
+          .sort()
+          .map((name) => hash(files.get(name)) + '  ' + name + '\n')
+          .join(''),
+      ) === proof,
+  )
+  return files
+}
+// Windows 写入后可能有另一个短期句柄。只重试这一次原子改名，绝不重放安装或事务。
+function publish(from, to) {
+  const delays = [15, 30, 60, 120, 240]
+  for (let index = 0; ; index++) {
+    try {
+      return renameSync(from, to)
+    } catch (error) {
+      if (
+        process.platform !== 'win32' ||
+        error?.syscall !== 'rename' ||
+        !['EPERM', 'EBUSY'].includes(error.code) ||
+        index >= delays.length
+      )
+        throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delays[index])
+    }
+  }
+}
+function write(file, data, mode = 0o600, replace = false) {
+  const folder = safeDir(dirname(file))
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const tmp = join(folder, '.astra-' + randomUUID() + '.tmp')
+  let fd
+  try {
+    fd = openSync(tmp, 'wx', mode)
+    writeFileSync(fd, data)
+    fsyncSync(fd)
+    closeSync(fd)
+    fd = undefined
+    if (replace) publish(tmp, file)
+    else linkSync(tmp, file)
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+    if (stat(tmp)) unlinkSync(tmp)
+  }
+}
+function once(file, data, mode = 0o600) {
+  if (stat(file)) check(bytes(file).equals(Buffer.from(data)), 'UPGRADE_STALE')
+  else write(file, data, mode)
+}
+function copyVersion(files, to, proof) {
+  if (stat(to)) {
+    tree(to, proof)
+    return
+  }
+  const parent = safeDir(dirname(to))
+  mkdirSync(parent, { mode: 0o755, recursive: true })
+  const child = mkdtempSync(join(parent, '.install-'))
+  try {
+    mkdirSync(join(child, 'chunks'), { mode: 0o755 })
+    for (const [name, body] of files)
+      writeFileSync(join(child, name), body, { flag: 'wx', mode: name === 'astra.mjs' ? 0o755 : 0o644 })
+    tree(child, proof)
+    check(!stat(to), 'UPGRADE_STALE')
+    publish(child, to)
+  } finally {
+    if (dirExists(child)) rmSync(child, { recursive: true, force: true })
+  }
+}
+function cli(exe, home, ...args) {
+  const keep = [
+    'SystemRoot',
+    'WINDIR',
+    'PATH',
+    'PATHEXT',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
+    'COMSPEC',
+    'LANG',
+    'LC_ALL',
+    'TZ',
+    'LOCALAPPDATA',
+    'APPDATA',
+  ]
+  const env = Object.fromEntries(keep.filter((k) => process.env[k]).map((k) => [k, process.env[k]]))
+  Object.assign(env, { HOME: home, USERPROFILE: home, ASTRA_HOME: home, ASTRA_QUIET: '1' })
+  const child = spawnSync(process.execPath, [exe, ...args], {
+    cwd: home,
+    windowsHide: true,
+    env,
+    encoding: 'utf8',
+    timeout: 120000,
+    maxBuffer: 8 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let doc
+  try {
+    doc = JSON.parse(child.stdout)
+  } catch {
+    throw new Problem('UPGRADE_CLI')
+  }
+  const code = doc?.error?.code
+  check(
+    child.status === 0 && doc?.ok === true,
+    'UPGRADE_CLI',
+    typeof code === 'string' && /^[A-Z_]{2,48}$/.test(code) ? code : undefined,
+  )
+  return doc.data
+}
+const noActivity = { active: 0, incompatibleJobs: 0, scheduleDigest: fingerprint([[], []]), enabled: 0, total: 0 }
+function inspectMigration(exe, home) {
+  const report = cli(exe, home, 'plugin', 'doctor', '--migration')
+  check(report.migration?.active === 0, 'UPGRADE_BUSY')
+  check(digest(report.migration.scheduleDigest), 'UPGRADE_CLI')
+  return report
+}
+function verifyNodeTransfer(report) {
+  const pending = [...Object.values(report.domainJobs).flat(), ...(report.jobs ?? [])]
+  check(
+    !pending.some((j) => ['starting', 'online', 'waiting_scan', 'queued', 'running'].includes(j.status)),
+    'UPGRADE_BUSY',
+  )
+  return report.items
+}
+function parseOptions(argv) {
+  let values
+  try {
+    const strings = ['signature', 'home', 'target', 'preset', 'service-read', 'accept-plan']
+    const switches = ['dry-run', 'rollback', 'resume', 'prepare-only', 'shared-home', 'rebind-node']
+    const options = Object.fromEntries([
+      ...strings.map((k) => [k, { type: 'string' }]),
+      ...switches.map((k) => [k, { type: 'boolean' }]),
+    ])
+    const parsed = parseArgs({ args: argv, options, strict: true, allowPositionals: false, tokens: true })
+    values = parsed.values
+    check(parsed.tokens.length === Object.keys(values).length, 'INVALID_INPUT')
+  } catch {
+    throw new Problem('INVALID_INPUT')
+  }
+  check(
+    Number(process.versions.node.split('.')[0]) >= 24 &&
+      ['signature', 'target', 'home'].every((k) => values[k] && isAbsolute(values[k])) &&
+      (values['dry-run'] ? values['accept-plan'] === undefined : digest(values['accept-plan'])) &&
+      [values.rollback, values.resume, values['rebind-node']].filter(Boolean).length <= 1 &&
+      (!values.preset || ['core', 'full'].includes(values.preset)) &&
+      (!values['service-read'] || ['allow', 'deny'].includes(values['service-read'])) &&
+      (!values['rebind-node'] || values['shared-home']) &&
+      !['ASTRA_DB_URL', 'ASTRA_PLUGIN_HOME', 'ASTRA_PLUGIN_STORE', 'ASTRA_PLUGIN_INDEX', 'ASTRA_TOKEN'].some(
+        (k) => process.env[k],
+      ),
+    'INVALID_INPUT',
+  )
+  return values
+}
+function retainCheck(doctor, { legacy, preset, sequence }) {
+  const items = doctor.items
+  check(
+    doctor.healthy &&
+      items.length === (preset === 'full' ? 28 : 0) &&
+      items.every((i) => i.active && i.enabled && i.signedAtSequence === sequence),
+    'UPGRADE_BLOCKED',
+  )
+  if (legacy) check(doctor.retained?.available && doctor.retained.version === prior, 'UPGRADE_BLOCKED')
+  const pending = [...Object.values(doctor.domainJobs).flat(), ...(doctor.jobs ?? [])]
+  check(
+    pending.every((p) => p.legacy && ['cancelled', 'failed', 'interrupted', 'partial'].includes(p.status)) &&
+      (!legacy || doctor.retained?.unmatched === 0),
+    'UPGRADE_BLOCKED',
+  )
+  return items
+}
+function summary(plan) {
+  if (!plan) return { packages: [], retained: 0, needsApproval: [], approvedQueries: {}, commands: 0 }
+  const all = [...Object.values(plan.domainJobs).flat(), ...(plan.jobs ?? [])]
+  check(
+    all.every((j) => j.legacy && ['cancelled', 'failed', 'interrupted', 'partial'].includes(j.status)) &&
+      (plan.retained?.count ?? 0) === all.length,
+    'UPGRADE_BLOCKED',
+  )
+  check(
+    plan.packages.length === 28 &&
+      plan.packages.every((p) => p.enabled === true) &&
+      plan.source?.name === 'stable' &&
+      plan.source.transport === 'offline' &&
+      digest(plan.planDigest),
+    'UPGRADE_INTEGRITY',
+  )
+  return {
+    packages: plan.packages.map(
+      ({ id, version, sha256, capabilities, dependencies, optionalDependencies, configKeys }) => ({
+        id,
+        version,
+        sha256,
+        capabilities,
+        dependencies,
+        optionalDependencies,
+        configKeys,
+      }),
+    ),
+    retained: plan.retained?.count ?? 0,
+    needsApproval: plan.needsApproval,
+    approvedQueries: { ...plan.approvedQueries, ...(plan.serviceRead?.length ? { bili: plan.serviceRead } : {}) },
+    commands: plan.addedCommands.length,
+  }
+}
+const pkgStamp = (items) =>
+  fingerprint(items.map((p) => [p.id, p.version, p.sha256, p.enabled]).sort((a, b) => (a[0] < b[0] ? -1 : 1)))
+function upgrade(args, trial) {
+  const opts = parseOptions(args)
+  const { rollback, resume, 'rebind-node': rebind, 'prepare-only': prepare, 'shared-home': shared } = opts
+  const doc = signed(opts.signature)
+  check(hash(bytes(self)) === doc.assets['upgrade.mjs'])
+  const stub = bytes(entry(source), 16384)
+  check(hash(stub) === doc.stubSha256)
+  const next = tree(release(source), doc.coreTree)
+  const target = safeDir(opts.target),
+    home = safeDir(opts.home)
+  for (const dir of [target, home]) {
+    check(!matches(dir, parse(dir).root) && !inside(source, dir) && !inside(dir, source), 'UPGRADE_PATH')
+  }
+  check(!inside(target, home) && !inside(home, target), 'UPGRADE_PATH')
+  if (process.getuid && stat(home)) check(process.getuid() === stat(home).uid, 'UPGRADE_PATH')
+  const plugins = safeDir(join(home, 'plugins')),
+    receipt = join(plugins, 'upgrade-v2.json')
+  const priorBackup = join(plugins, 'entry-0.93.0.mjs')
+  const token = join(home, 'token')
+  const instance = join(plugins, 'instance-id'),
+    executor = join(plugins, 'execution-node')
+  const nodeID = fingerprint([hostname(), dataPath(home)])
+  const currentNode = fingerprint([nodeID, process.platform === 'linux' ? readlinkSync('/proc/self/ns/pid') : ''])
+  const targetKey = fingerprint([dataPath(target), dataPath(home)])
+  const launcher = entry(target)
+  const before = stat(launcher) ? hash(bytes(launcher, 16384)) : null
+  const old = before === trustedPrior.stub,
+    active = before === doc.stubSha256
+  check(!before || old || active, 'UPGRADE_INELIGIBLE')
+  const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
+  const legacy = old || Boolean(record?.legacy)
+  const preset = opts.preset ?? record?.preset ?? (legacy ? 'full' : 'core')
+  const policy = opts['service-read'] ?? record?.policy ?? 'deny'
+  const full = preset === 'full'
+  const offline = join(source, 'plugins')
+  const readOnly = Boolean(prepare)
+  const action = rebind
+    ? 'rebind-node'
+    : rollback
+      ? 'rollback'
+      : resume
+        ? 'resume'
+        : legacy
+          ? 'upgrade'
+          : 'install'
+  const settings = {
+    version,
+    targetKey,
+    legacy,
+    preset,
+    policy,
+    shared: Boolean(shared),
+    coreTree: doc.coreTree,
+    index: doc.plugins.indexSha256,
+  }
+  const setupDigest = fingerprint(settings)
+  if (record)
+    check(
+      record.setup === setupDigest &&
+        record.version === version &&
+        record.preset === preset &&
+        record.policy === policy &&
+        record.legacy === legacy,
+      'UPGRADE_INELIGIBLE',
+    )
+  if (!legacy && !record) check(!before && isEmpty(home) && isEmpty(target), 'UPGRADE_INELIGIBLE')
+  check(!legacy || full, 'UPGRADE_INELIGIBLE')
+  check(full || policy === 'deny', 'INVALID_INPUT')
+  check(!active || ((rollback || rebind) && record), 'UPGRADE_INELIGIBLE')
+  if (rollback) check(legacy && active && record?.ready, 'UPGRADE_INELIGIBLE')
+  if (resume) check(legacy && old && record?.ready, 'UPGRADE_INELIGIBLE')
+  if (rebind) check(active && record?.ready && shared, 'UPGRADE_INELIGIBLE')
+  if (!rollback && !resume && !rebind)
+    check(!record?.ready || (!before && !legacy) || (old && prepare), 'UPGRADE_INELIGIBLE')
+  if (!record) check(isEmpty(plugins), 'UPGRADE_INELIGIBLE')
+  if (legacy || active) check(stat(token)?.isFile() && stat(token).size > 0, 'UPGRADE_INELIGIBLE')
+  if (stat(token)) check(stat(token).isFile(), 'UPGRADE_PATH')
+  const sharedId = stat(instance) ? bytes(instance, 80).toString('utf8').trim() : nodeID
+  const boundNode = stat(executor) ? bytes(executor, 80).toString('utf8').trim() : null
+  check(digest(sharedId) && (!boundNode || digest(boundNode)), 'UPGRADE_INTEGRITY')
+  if (shared && record?.ready)
+    check(digest(boundNode) && stat(instance)?.isFile() && record.instance === sharedId, 'UPGRADE_BLOCKED')
+  if (shared && !rebind) check(!boundNode || boundNode === currentNode, 'UPGRADE_BLOCKED')
+  if (rebind) check(boundNode !== currentNode, 'UPGRADE_INELIGIBLE')
+  if (!shared) check(!stat(instance) && !stat(executor), 'UPGRADE_INELIGIBLE')
+  if (full) {
+    check(
+      dirExists(safeDir(offline)) &&
+        hash(bytes(join(offline, 'index.json'), 1024 * 1024)) === doc.plugins.indexSha256,
+    )
+  }
+  const dest = release(target)
+  safeDir(dest)
+  if (stat(dest)) tree(dest, doc.coreTree)
+  if (prepare || active || resume || rebind) check(dirExists(dest), 'UPGRADE_INELIGIBLE')
+  if (prepare) check(legacy, 'UPGRADE_INELIGIBLE')
+  let oldStub
+  if (legacy) {
+    const priorFiles = tree(release(target, prior), trustedPrior.tree)
+    oldStub = bytes(old ? launcher : priorBackup, 4096)
+    check(hash(oldStub) === trustedPrior.stub)
+    if (record?.ready) check(hash(bytes(priorBackup, 4096)) === trustedPrior.stub)
+    if (!active && !dirExists(dest)) {
+      write(entry(trial), oldStub, 0o755)
+      copyVersion(priorFiles, release(trial, prior), trustedPrior.tree)
+      copyVersion(next, release(trial), doc.coreTree)
+    }
+  }
+  const probe = dirExists(dest) ? program(target) : legacy ? program(trial) : program(source)
+  const hasRegistry = stat(join(plugins, 'registry.sqlite'))
+  const checkup = legacy || stat(token) ? inspectMigration(probe, home) : undefined
+  const state = checkup?.migration ?? noActivity
+  const ready = Boolean(record && hasRegistry && checkup?.generation > 0)
+  if (!rebind) {
+    check(state.incompatibleJobs === 0, 'UPGRADE_BLOCKED')
+    if (record) check(state.scheduleDigest === record.scheduleDigest, 'UPGRADE_BLOCKED')
+  }
+  const checkMode = { legacy, preset, sequence: doc.plugins.sequence }
+  const command = [
+    'plugin',
+    'install',
+    '--preset',
+    'full',
+    '--offline',
+    offline,
+    '--service-read',
+    policy,
+    ...(legacy ? ['--retain-legacy', prior] : []),
+  ]
+  let approval, preview, oldState
+  const count = state.enabled
+  if (ready || record?.ready) {
+    const health = checkup
+    check(health, 'UPGRADE_BLOCKED')
+    const items = rebind ? verifyNodeTransfer(health) : retainCheck(health, checkMode)
+    if (!rebind)
+      check(health.generation === (full ? 1 : 0) && record.packageStamp === pkgStamp(items), 'UPGRADE_BLOCKED')
+    oldState = fingerprint(health)
+    preview = {
+      packages: items.map(({ id, version, sha256 }) => ({ id, version, sha256 })),
+      retained: health.retained?.count ?? 0,
+    }
+  } else if (full) {
+    let previewHome = home
+    if (!legacy && !stat(token)) {
+      previewHome = join(trial, 'private-home')
+      mkdirSync(previewHome, { mode: 0o700 })
+      cli(probe, previewHome, 'auth', 'owner-token')
+    }
+    approval = cli(probe, previewHome, ...command, '--dry-run')
+    check(approval.source?.sequence === doc.plugins.sequence && approval.generation === 0)
+    preview = summary(approval)
+  } else preview = summary()
+  const policyStamp = stat(token)
+  const ownerFile = policyStamp ? [String(policyStamp.ino), policyStamp.size, policyStamp.mtimeMs] : null
+  const snapshot = {
+    setupDigest,
+    action,
+    readOnly,
+    before,
+    state,
+    sharedId,
+    boundNode,
+    currentNode,
+    ownerFile,
+    approval: approval?.planDigest,
+    oldState,
+    previous: record ? fingerprint(record) : null,
+  }
+  const planDigest = fingerprint(snapshot)
+  const base = {
+    action,
+    version,
+    preset,
+    serviceRead: policy,
+    sharedHome: Boolean(shared),
+    prepareOnly: readOnly,
+    prior: legacy ? prior : null,
+    enabledSchedules: count,
+    planDigest,
+    ...preview,
+  }
+  if (opts['dry-run']) return { ...base, dryRun: true }
+  check(opts['accept-plan'] === planDigest, 'UPGRADE_STALE')
+
+  mkdirSync(plugins, { recursive: true, mode: 0o700 })
+  const busy = join(plugins, 'upgrade-v2.lock')
+  let fd
+  try {
+    fd = openSync(busy, 'wx', 0o600)
+  } catch {
+    throw new Problem('UPGRADE_BUSY')
+  }
+  try {
+    const unchanged = () => {
+      check((stat(launcher) ? hash(bytes(launcher, 16384)) : null) === before, 'UPGRADE_STALE')
+      if (legacy) tree(release(target, prior), trustedPrior.tree)
+      if (stat(dest)) tree(dest, doc.coreTree)
+    }
+    unchanged()
+    if (record) check(fingerprint(JSON.parse(bytes(receipt, 65536))) === snapshot.previous, 'UPGRADE_STALE')
+    else check(!stat(receipt), 'UPGRADE_STALE')
+    const planned = record ?? {
+      version,
+      setup: setupDigest,
+      preset,
+      legacy,
+      policy,
+      packageStamp: pkgStamp(approval?.packages ?? []),
+      instance: shared ? sharedId : null,
+      scheduleDigest: state.scheduleDigest,
+      ready: false,
+    }
+    // 先落盘未完成收据。预置版本失败后可重新审批同一目标，仍拒绝接管来源不明的非空目录。
+    if (!record) write(receipt, JSON.stringify(planned))
+    if (!prepare) copyVersion(next, dest, doc.coreTree)
+    const exe = program(target)
+    if (legacy) once(priorBackup, oldStub)
+    if (shared && !rebind) {
+      once(instance, sharedId)
+      once(executor, currentNode)
+    }
+    if (!stat(token)) {
+      check(
+        !legacy && !record?.ready && !snapshot.ownerFile && readdirSync(home).every((k) => k === 'plugins'),
+        'UPGRADE_STALE',
+      )
+      cli(exe, home, 'auth', 'owner-token')
+    }
+    if (approval) {
+      check(!ready && planned.packageStamp === pkgStamp(approval.packages), 'UPGRADE_STALE')
+      const post = cli(exe, home, ...command, '--accept-plan', approval.planDigest)
+      check(post.planDigest === approval.planDigest && post.generation === 1, 'UPGRADE_STALE')
+    }
+    const health = inspectMigration(exe, home)
+    const locked = rebind ? verifyNodeTransfer(health) : retainCheck(health, checkMode)
+    if (!rebind)
+      check(health.generation === (full ? 1 : 0) && pkgStamp(locked) === planned.packageStamp, 'UPGRADE_BLOCKED')
+    if (oldState) check(fingerprint(health) === oldState, 'UPGRADE_STALE')
+    check(fingerprint(health.migration) === fingerprint(state), 'UPGRADE_STALE')
+    unchanged()
+    if (!planned.ready) write(receipt, JSON.stringify({ ...planned, ready: true }), 0o600, true)
+    if (rebind) {
+      check(bytes(executor, 80).toString('utf8').trim() === boundNode, 'UPGRADE_STALE')
+      write(executor, currentNode, 0o600, true)
+    } else if (!prepare) {
+      const swap = rollback ? oldStub : stub
+      // 写入已经在候选入口执行并核验过的同一份代码，保留上一版完整目录。
+      write(launcher, swap, 0o755, Boolean(before))
+      check(hash(bytes(launcher, 16384)) === hash(swap))
+    }
+    return {
+      action,
+      planDigest,
+      preset,
+      sharedHome: Boolean(shared),
+      prepareOnly: readOnly,
+      active: prepare ? (old ? prior : version) : rollback ? prior : version,
+      ...(prepare && !rebind ? { activateSha256: rollback ? trustedPrior.stub : doc.stubSha256 } : {}),
+      packages: locked.length,
+      retained: health.retained?.count ?? 0,
+      enabledSchedules: count,
+      healthy: health.healthy,
+    }
+  } finally {
+    closeSync(fd)
+    unlinkSync(busy)
+  }
+}
+
+let trial
+try {
+  trial = mkdtempSync(join(realpathSync.native(tmpdir()), 'astra-upgrade-'))
+  const data = upgrade(process.argv.slice(2), trial)
+  process.stdout.write(JSON.stringify({ ok: true, data }) + '\n')
+} catch (err) {
+  const error = err instanceof Problem ? err : new Problem('UPGRADE_IO')
+  process.exitCode = 3
+  process.stdout.write(
+    JSON.stringify({
+      ok: false,
+      error: {
+        code: error.code,
+        message: error.message,
+        ...(error.causeCode ? { hostCode: error.causeCode } : {}),
+        hint: '先检查目标和本机 owner 状态，再重新执行 --dry-run；不要删除旧版本目录或重新生成已有令牌',
+        retryable: ['UPGRADE_BUSY', 'UPGRADE_STALE'].includes(error.code),
+      },
+    }) + '\n',
+  )
+} finally {
+  if (trial)
+    try {
+      rmSync(trial, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 })
+    } catch {
+      process.stderr.write('临时升级目录需要本机清理\n')
+    }
+}

@@ -6,8 +6,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { better } from '../src/music/resolve.ts'
-import type { Probe } from '../src/music/audio.ts'
+import { better } from './legacy/music/resolve.ts'
+import type { Probe } from './legacy/music/audio.ts'
 
 const flac = (sampleRate: number, bits: number, bps: number): Probe => ({
   format: 'flac',

@@ -14,7 +14,7 @@ import { join } from 'node:path'
 const home = mkdtempSync(join(tmpdir(), 'astra-sens-'))
 process.env.ASTRA_HOME = home
 
-const { sensitiveDirFor } = await import('../src/pixiv/commands.ts')
+const { sensitiveDirFor } = await import('./legacy/pixiv/commands.ts')
 const { setConfig } = await import('../src/core/config.ts')
 
 const NORMAL = '/lib/pixiv'

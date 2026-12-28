@@ -8,7 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { searchPlan, searchTokens } from '../src/pixiv/api.ts'
+import { searchPlan, searchTokens } from './legacy/pixiv/api.ts'
 
 test('分词：按 ・ / 空格 / 斜杠 拆，且去重', () => {
   assert.deepEqual(searchTokens('カエサル・キング'), ['カエサル', 'キング'])

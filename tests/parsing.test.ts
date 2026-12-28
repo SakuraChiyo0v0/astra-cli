@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseTarget } from '../src/music/target.ts'
-import { renderTemplate, resolveInside, sanitizeSegment } from '../src/music/paths.ts'
-import { mergeLrc } from '../src/music/download.ts'
-import { beijingDate } from '../src/music/netease.ts'
-import { durationGap, identityMismatch, ladder, MAX_DURATION_GAP_SECONDS } from '../src/music/resolve.ts'
-import { summarize } from '../src/music/audio.ts'
+import { parseTarget } from './legacy/music/target.ts'
+import { renderTemplate, resolveInside, sanitizeSegment } from './legacy/music/paths.ts'
+import { mergeLrc } from './legacy/music/download.ts'
+import { beijingDate } from './legacy/music/netease.ts'
+import { durationGap, identityMismatch, ladder, MAX_DURATION_GAP_SECONDS } from './legacy/music/resolve.ts'
+import { summarize } from './legacy/music/audio.ts'
 import { readFileSync } from 'node:fs'
 
 test('目标解析：ref / 数字 id / 各种网易云链接 / 关键词', () => {

@@ -24,6 +24,15 @@ export function resolveBundle(base: Snapshot, id: string, version: string) {
     const entry = readInstalled(pin, version)
     for (const [dependency, spec] of Object.entries(entry.manifest.dependencies))
       visit(dependency, [...parents, name], pin, spec)
+    for (const [dependency,spec] of Object.entries(entry.manifest.optionalDependencies ?? {})) {
+      // 可选提供方及其依赖有问题时，仅失去该额外能力。
+      const original = new Set(entries.keys())
+      try { visit(dependency,[...parents,name],pin,spec) }
+      catch (error) {
+        for (const key of entries.keys()) if (!original.has(key)) entries.delete(key)
+        if (!(error instanceof AstraError)) throw error
+      }
+    }
     entries.set(name, { ...entry, pin })
   }
   visit(id, [])
@@ -62,6 +71,6 @@ export function resolveBundle(base: Snapshot, id: string, version: string) {
     }
     return { plugin: plugin!, libraries: Object.freeze(libraries) }
   }
-  return { base, version, pin: root.pin, pins, commands: root.commands, dependencies, load }
+  return { base, version, entries, manifest: root.manifest, pin: root.pin, pins, commands: root.commands, dependencies, load }
 }
 export type Bundle = ReturnType<typeof resolveBundle>

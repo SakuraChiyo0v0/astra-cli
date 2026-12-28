@@ -10,7 +10,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { planPages, type SeenPages } from '../src/bili/subscribe.ts'
+import { planPages, type SeenPages } from './legacy/bili/subscribe.ts'
 
 const pagesOf = (bvid: string, count: number): { cid: number; page: number }[] =>
   Array.from({ length: count }, (_, i) => ({ cid: 1000 + i, page: i + 1 }))

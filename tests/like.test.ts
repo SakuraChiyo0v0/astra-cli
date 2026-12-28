@@ -13,11 +13,11 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-let like: typeof import('../src/music/like.ts')
+let like: typeof import('./legacy/music/like.ts')
 
 before(async () => {
   process.env.ASTRA_HOME = mkdtempSync(path.join(tmpdir(), 'astra-like-'))
-  like = await import('../src/music/like.ts')
+  like = await import('./legacy/music/like.ts')
 })
 
 const tracks = [

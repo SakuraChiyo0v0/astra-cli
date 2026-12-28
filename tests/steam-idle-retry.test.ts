@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { IDLE_RETRY_DELAYS, idleRetryDelay } from '../src/steam/idle-commands.ts'
+import { IDLE_RETRY_DELAYS, idleRetryDelay } from './legacy/steam/idle-commands.ts'
 
 describe('挂机退避重连', () => {
   it('前三次失败分别退避 10s / 30s / 60s', () => {

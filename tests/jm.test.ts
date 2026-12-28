@@ -3,11 +3,11 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseJmTarget } from '../src/jm/target.ts'
-import { searchMainTag } from '../src/jm/client.ts'
-import { decodeRespData, md5hex, tokenAndParam } from '../src/jm/crypto.ts'
-import { filenameStemOf, scrambleSliceCount, slicePlan } from '../src/jm/scramble.ts'
-import { commandGroup, groupCommands } from '../src/main.ts'
+import { parseJmTarget } from './legacy/jm/target.ts'
+import { searchMainTag } from './legacy/jm/client.ts'
+import { decodeRespData, md5hex, tokenAndParam } from './legacy/jm/crypto.ts'
+import { filenameStemOf, scrambleSliceCount, slicePlan } from './legacy/jm/scramble.ts'
+import { commandGroup, groupCommands } from './fixtures/compat-host.ts'
 
 test('jm 是命令组', async () => {
   assert.equal((await commandGroup('jm')), true)

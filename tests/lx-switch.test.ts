@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { AstraError } from '../src/core/errors.ts'
-import { canSwitch, downloadTrack } from '../src/music/download.ts'
-import { addSource } from '../src/music/lx/store.ts'
+import { canSwitch, downloadTrack } from './legacy/music/download.ts'
+import { addSource } from './legacy/music/lx/store.ts'
 import { setConfig } from '../src/core/config.ts'
 import { closeState } from '../src/core/state.ts'
-import type { Track } from '../src/music/netease.ts'
+import type { Track } from './legacy/music/netease.ts'
 test('do not retry a write failure or cancellation', () => {
   assert(!canSwitch(new Error('disk full')))
   assert(!canSwitch(new AstraError('CANCELLED', 'cancel')))

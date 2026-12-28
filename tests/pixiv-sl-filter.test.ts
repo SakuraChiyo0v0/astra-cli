@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { slFilter } from '../src/pixiv/commands.ts'
+import { slFilter } from './legacy/pixiv/commands.ts'
 
 test('不传参数时返回 null（不过滤）', () => {
   assert.equal(slFilter({}), null)

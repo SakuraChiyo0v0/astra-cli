@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { analyzePcm, fft, FRAME_RATE } from '../src/music/dsp.ts'
+import { analyzePcm, fft, FRAME_RATE } from './legacy/music/dsp.ts'
 
 function clickTrack(bpm: number, seconds: number, rate = 11025): Float32Array {
   const n = Math.floor(seconds * rate)

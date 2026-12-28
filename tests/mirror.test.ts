@@ -30,7 +30,7 @@ test('mirrorFile 把文件登记成 asset + file（按 root 前缀算相对路�
     await migrate(db)
     await addRoot(db, 'bili', root)
 
-    const ok = await mirrorFile({
+    const entry = {
       platform: 'bili',
       nativeId: 'BV1xx411c7mD_p1',
       kind: 'video',
@@ -38,14 +38,26 @@ test('mirrorFile 把文件登记成 asset + file（按 root 前缀算相对路�
       artists: '某个UP',
       meta: { bvid: 'BV1xx411c7mD', page: 1 },
       path: file,
-    })
+    } as const
+    const ok = await mirrorFile(entry)
     assert.equal(ok, true)
 
     const files = await whereAsset(db, 'bili:BV1xx411c7mD_p1')
     assert.equal(files.length, 1)
-    assert.equal(files[0]!.rel_path, path.join('up', '标题', '01 正片.mp4'))
+    assert.equal(files[0]!.rel_path, 'up/标题/01 正片.mp4')
+    assert.equal(files[0]!.abs_path, file)
     assert.equal(files[0]!.size, 'video-bytes'.length)
     assert.equal(files[0]!.state, 'present')
+
+    // 模拟旧版按本机分隔符写入的记录。再次镜像必须复用同一个 file id。
+    const legacy = path.relative(root, file)
+    await db.conn.exec('update files set rel_path = ? where id = ?', [legacy, files[0]!.id])
+    assert.equal(await mirrorFile(entry), true)
+    const again = await whereAsset(db, 'bili:BV1xx411c7mD_p1')
+    assert.equal(again.length, 1)
+    assert.equal(again[0]!.id, files[0]!.id)
+    assert.equal(again[0]!.rel_path, 'up/标题/01 正片.mp4')
+    assert.equal(again[0]!.abs_path, file)
   } finally {
     await db.conn.close()
     delete process.env.ASTRA_DB_URL

@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizePath, signPath, workshopRnd } from '../src/heybox/sign.ts'
+import { normalizePath, signPath, workshopRnd } from './legacy/heybox/sign.ts'
 
 const TIME_MS = 1_750_000_000 * 1000
 const NONCE = 'D4DDFEAD7CBBD88223D35C5CF6D7C9AE'

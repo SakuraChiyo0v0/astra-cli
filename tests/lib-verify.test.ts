@@ -100,12 +100,13 @@ test('dupes 按内容分组列出多副本，且不动文件', async () => {
 })
 
 test('fileSha256 对空文件也能给出稳定值', async () => {
-  const { root, dir } = setup()
+  const { root, dir, db } = setup()
   try {
     const p = path.join(root, 'empty.flac')
     writeFileSync(p, '')
     assert.equal(await fileSha256(p), createHash('sha256').update('').digest('hex'))
   } finally {
+    await db.conn.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { decodeKrc, parseKrc, toEnhancedLrc } from '../src/music/kugou-lyric.ts'
+import { decodeKrc, parseKrc, toEnhancedLrc } from './legacy/music/kugou-lyric.ts'
 
 const raw = readFileSync(new URL('./fixtures/idol.krc', import.meta.url))
 const text = readFileSync(new URL('./fixtures/idol.krc.txt', import.meta.url), 'utf8')

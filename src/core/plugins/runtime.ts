@@ -2,11 +2,12 @@ import semver from 'semver'
 import { AstraError } from '../errors.ts'
 import type { Command } from '../command.ts'
 import { pluginContext } from './context.ts'
+import { activeReads } from './access.ts'
 import {resolveBundle} from './loader.ts'
 import {serviceKey,serviceCommands} from './state.ts'
-import { readInstalled, type PackageInfo } from './package.ts'
-import { revoked } from './registry.ts'
-import { snapshot, stale, type Body, type Snapshot } from './state.ts'
+import { readInstalled, scanInstalled, type PackageInfo } from './package.ts'
+import { knownIndex, revoked } from './registry.ts'
+import { locations, snapshot, stale, type Body, type Snapshot } from './state.ts'
 
 export interface Host {
   version: string
@@ -50,16 +51,21 @@ export function checkGraph(body: Body, metadata: Map<string, PackageInfo>, block
 }
 
 /** 当前所有诊断只读文件和静态描述，不 import 包入口。 */
-export function inspect(body: Body, host: Host, pendingRevocations: readonly string[] = []) {
+export function inspect(body: Body, host: Host, pendingRevocations: readonly string[] = [], only?:string) {
   const metadata = new Map<string, PackageInfo>()
   const blocked = new Map<string, string>()
-  for (const pin of body.packages) {
+  const scan = { known:knownIndex(), store:locations().store }
+  const wanted=new Set(only?[only]:body.packages.map(p=>p.id))
+  for (const id of wanted) {
+    const pin=body.packages.find(p=>p.id===id)
+    if(!pin || (only&&!pin.enabled)) continue
     try {
       checkNamespace(pin.id, host, body.retired)
       // 预览不持久化索引，也要按刚验证的撤销清单计算命令差异。
       if (pendingRevocations.includes(pin.sha256)) revoked()
-      const { manifest, commands } = readInstalled(pin, host.version)
+      const { manifest, commands } = readInstalled(pin, host.version, scan)
       metadata.set(pin.id, { manifest, commands })
+      for(const dep of Object.keys({...manifest.dependencies,...manifest.optionalDependencies})) wanted.add(dep)
     } catch (e) {
       blocked.set(pin.id, e instanceof AstraError ? e.message : '无法读取插件')
     }
@@ -68,15 +74,47 @@ export function inspect(body: Body, host: Host, pendingRevocations: readonly str
   return { metadata, blocked }
 }
 
+/** 全量扫描最多同时读取 8 个包，按注册顺序汇总。定向命令只查看实际依赖。 */
+export async function inspectCatalog(base: Snapshot, host: Host, only?: string) {
+  const { body } = base
+  if (only || body.packages.length < 2) return inspect(body, host, [], only)
+  const scan = { known: knownIndex(), store: locations().store }
+  const results: (PackageInfo | string)[] = []
+  let next = 0
+  async function worker() {
+    while (next < body.packages.length) {
+      const i = next++
+      const pin = body.packages[i]!
+      try {
+        checkNamespace(pin.id, host, body.retired)
+        results[i] = await scanInstalled(pin, host.version, scan)
+      } catch (error) {
+        results[i] = error instanceof AstraError ? error.message : '无法读取插件'
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(body.packages.length, 8) }, worker))
+  if (snapshot().generation !== base.generation) stale()
+  const metadata = new Map<string, PackageInfo>()
+  const blocked = new Map<string, string>()
+  body.packages.forEach(({ id }, i) => {
+    const result = results[i]!
+    if (typeof result === 'string') blocked.set(id, result)
+    else metadata.set(id, result)
+  })
+  checkGraph(body, metadata, blocked)
+  return { metadata, blocked }
+}
+
 export function pluginCommands(base: Snapshot, host: Host, { metadata, blocked } = inspect(base.body, host)): Command[] {
   return base.body.packages.flatMap(pin => {
     const info = metadata.get(pin.id)
     if (!info || !pin.enabled || blocked.has(pin.id)) return []
-    const approved =
-      pin.id === 'bili' && !!base.body.biliService && base.body.biliService === serviceKey(base.body.packages)
+    const approved = pin.id === 'bili' && !!base.body.biliService && base.body.biliService === serviceKey(base.body.packages)
+      ? serviceCommands : activeReads(pin.id,base.body,metadata)
     const result: Command[] = info.commands.map(({ path, handler, ...spec }) => {
       const name = [pin.id, ...path].join(' ')
-      const serviceRead = approved && serviceCommands.includes(name)
+      const serviceRead = approved.includes(name)
       return {
         ...spec,
         name,
@@ -85,6 +123,10 @@ export function pluginCommands(base: Snapshot, host: Host, { metadata, blocked }
         async run(ctx) {
           if (snapshot().generation !== base.generation) stale()
           const bundle = resolveBundle(base, pin.id, host.version)
+          if (info.manifest.hooks.includes('domain')) {
+            const { executeDomain } = await import('./domain-runtime.ts')
+            return executeDomain(bundle,name,ctx)
+          }
           const { plugin, libraries } = await bundle.load()
           const context = pluginContext(ctx, info.manifest.capabilities)
           context.services.dependencies = libraries

@@ -1,0 +1,204 @@
+diff --git a/src/beatsaver/api.ts b/src/beatsaver/api.ts
+index b5dd99142acd9a8dd01c3941feb50ae099ef1bec..babdcfee269f1542a5d55ffe5067ac2e04fc2c61 100644
+--- a/src/beatsaver/api.ts
++++ b/src/beatsaver/api.ts
+@@ -10,0 +11,2 @@
++import type { PluginContext } from '../core/plugins/sdk.ts'
++type Http = PluginContext['services']['http']
+@@ -12 +14,2 @@ const BASE = 'https://api.beatsaver.com';
+-const UA = 'astra-cli/0.80 (beatsaver)';
++declare const ASTRA_PLUGIN_VERSION: string | undefined
++const UA = typeof ASTRA_PLUGIN_VERSION === 'string' ? `astra-beatsaver/${ASTRA_PLUGIN_VERSION}` : 'astra-cli/0.80 (beatsaver)';
+@@ -30,5 +33,2 @@ export interface BsMap {
+-async function getJson(path: string) {
+-  const res = await fetch(`${BASE}${path}`, { headers: { 'User-Agent': UA } });
+-  const text = await res.text();
+-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 160)}`);
+-  return JSON.parse(text);
++async function getJson(http: Http, path: string) {
++  return await http.getJson(`${BASE}${path}`, { 'User-Agent': UA }) as { docs?: unknown[] };
+@@ -58 +58 @@ function pick(x: any): BsMap {
+-export async function searchMaps(q: string, page = 0, sortOrder = 'Rating'): Promise<BsMap[]> {
++export async function searchMaps(http: Http, q: string, page = 0, sortOrder = 'Rating'): Promise<BsMap[]> {
+@@ -60 +60 @@ export async function searchMaps(q: string, page = 0, sortOrder = 'Rating'): Pro
+-  const data = await getJson(url);
++  const data = await getJson(http, url);
+@@ -65,2 +65,2 @@ export async function searchMaps(q: string, page = 0, sortOrder = 'Rating'): Pro
+-export async function latestMaps(): Promise<BsMap[]> {
+-  const data = await getJson('/maps/latest');
++export async function latestMaps(http: Http): Promise<BsMap[]> {
++  const data = await getJson(http, '/maps/latest');
+@@ -71 +71 @@ export async function latestMaps(): Promise<BsMap[]> {
+-export async function mapDetail(id: string): Promise<BsMap | null> {
++export async function mapDetail(http: Http, id: string): Promise<BsMap | null> {
+@@ -73 +73 @@ export async function mapDetail(id: string): Promise<BsMap | null> {
+-    return pick(await getJson(`/maps/id/${encodeURIComponent(id)}`));
++    return pick(await getJson(http, `/maps/id/${encodeURIComponent(id)}`));
+diff --git a/src/beatsaver/commands.ts b/src/beatsaver/commands.ts
+index 2a66a46648c05d6055052c5ac416c99cdfdeb39f..49fc5668be1a32411d53e803c510f8bdce097184 100644
+--- a/src/beatsaver/commands.ts
++++ b/src/beatsaver/commands.ts
+@@ -7,2 +7 @@
+-import { AstraError, invalidInput } from '../core/errors.ts'
+-import type { Command } from '../core/command.ts'
++import type { PluginCommand as Command } from '../core/plugins/sdk.ts'
+@@ -39 +38 @@ const search: Command = {
+-  async run({ positionals, values }) {
++  async run({ positionals, values, services, fail }) {
+@@ -41 +40 @@ const search: Command = {
+-    if (!q) throw invalidInput('要搜索关键词', '例如 `astra beatsaver search taylor swift`')
++    if (!q) return fail('INVALID_INPUT', '要搜索关键词', { exitCode: 2, hint: '例如 `astra beatsaver search taylor swift`' })
+@@ -48 +47 @@ const search: Command = {
+-      maps = await searchMaps(phrase ? `"${q}"` : q, page, sort)
++      maps = await searchMaps(services.http, phrase ? `"${q}"` : q, page, sort)
+@@ -50 +49 @@ const search: Command = {
+-      throw new AstraError('BEATSAVER_FAILED', `查询失败：${(e as Error).message}`, {
++      return fail('BEATSAVER_FAILED', `查询失败：${(e as Error).message}`, {
+@@ -88 +87 @@ const latest: Command = {
+-  async run({ values }) {
++  async run({ values, services, fail }) {
+@@ -92 +91 @@ const latest: Command = {
+-      maps = await latestMaps()
++      maps = await latestMaps(services.http)
+@@ -94 +93 @@ const latest: Command = {
+-      throw new AstraError('BEATSAVER_FAILED', `查询失败：${(e as Error).message}`, {
++      return fail('BEATSAVER_FAILED', `查询失败：${(e as Error).message}`, {
+@@ -124 +123 @@ const info: Command = {
+-  async run({ positionals }) {
++  async run({ positionals, services, fail }) {
+@@ -126,2 +125,2 @@ const info: Command = {
+-    if (!id) throw invalidInput('要地图码', '例如 `astra beatsaver info 14ec2`')
+-    const m = await mapDetail(id)
++    if (!id) return fail('INVALID_INPUT', '要地图码', { exitCode: 2, hint: '例如 `astra beatsaver info 14ec2`' })
++    const m = await mapDetail(services.http, id)
+@@ -129 +128 @@ const info: Command = {
+-      throw new AstraError('NOT_FOUND', `找不到地图 ${id}`, { hint: '码来自 `astra beatsaver search`' })
++      return fail('NOT_FOUND', `找不到地图 ${id}`, { hint: '码来自 `astra beatsaver search`' })
+diff --git a/src/beatsaver/manifest.ts b/src/beatsaver/manifest.ts
+index c170ce1e7e6b29e5ed656b72c59c941ddee19928..161240b56144cd8f5aabc9070ba113e934be74b5 100644
+--- a/src/beatsaver/manifest.ts
++++ b/src/beatsaver/manifest.ts
+@@ -2,0 +3 @@ import { beatsaverCommands } from './commands.ts'
++import { pluginContext } from '../core/plugins/context.ts'
+@@ -6 +7,4 @@ export const domain = defineDomain({
+-  commands: beatsaverCommands,
++  replaceable: true,
++  commands: beatsaverCommands.map(({ run, ...spec }) => ({
++    ...spec, run: ctx => run(pluginContext(ctx, ['http'])),
++  })),
+diff --git a/src/beatsaver/plugin.json b/src/beatsaver/plugin.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..04f8ef75883c6457cf09b90911238f9878fcb293
+--- /dev/null
++++ b/src/beatsaver/plugin.json
+@@ -0,0 +1,18 @@
++{
++  "schemaVersion": 1,
++  "id": "beatsaver",
++  "version": "1.0.0",
++  "kind": "native",
++  "apiVersion": 1,
++  "requires": {
++    "astra": ">=0.91.0 <3",
++    "node": ">=24"
++  },
++  "entry": "dist/index.mjs",
++  "commands": "commands.json",
++  "capabilities": [
++    "http"
++  ],
++  "dependencies": {},
++  "hooks": []
++}
+diff --git a/src/beatsaver/plugin.ts b/src/beatsaver/plugin.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..761175f5077f235ad4b1d8aad296a5a040b73aef
+--- /dev/null
++++ b/src/beatsaver/plugin.ts
+@@ -0,0 +1,4 @@
++import { definePlugin } from '../core/plugins/sdk.ts'
++import { beatsaverCommands } from './commands.ts'
++
++export default definePlugin(beatsaverCommands)
+diff --git a/src/bili/history-archive.ts b/src/bili/history-archive.ts
+index 779bf30afa6cd4226b94beb8ea76abefdf9a28a3..9dff7fcb0835dbc1472d30e0b060b112128fe2ad 100644
+--- a/src/bili/history-archive.ts
++++ b/src/bili/history-archive.ts
+@@ -13,34 +13,2 @@ type Page = { list: Item[]; cursor?: { max: number; view_at: number; business?:
+-function key(row: Item) {
+-  const kind = row.history?.business ?? row.business
+-  const oid = row.history?.oid ?? row.id
+-  if (!kind || !Number.isSafeInteger(oid) || !oid || !Number.isSafeInteger(row.view_at) || row.view_at <= 0)
+-    throw new AstraError('BILI_HISTORY_INVALID', '缺少有效的历史类型、内容 ID 或观看时间')
+-  return [kind, String(oid), row.view_at] as const
+-}
+-
+-export async function prepare(c: Conn) {
+-  await c.exec(`create table if not exists bili_watch_history (
+-    uid text not null, business text not null, oid text not null, viewed_at bigint not null,
+-    title text not null, author text not null, bvid text not null, extension_json text, api_json text,
+-    primary key(uid,business,oid,viewed_at))`)
+-  await c.exec('create index if not exists bili_watch_time on bili_watch_history(uid,viewed_at desc)')
+-  await c.exec(`create table if not exists bili_watch_sync (
+-    uid text primary key, watermark bigint not null, last_success text not null, received integer not null)`)
+-}
+-
+-// 导入与在线记录分别保留原文，重复采集只更新对应来源的进度。
+-export async function saveRows(c: Conn, uid: string, items: Item[], source: 'extension'|'api') {
+-  const field = source === 'extension' ? 'extension_json' : 'api_json'
+-  const unique = new Map(items.map(item => [JSON.stringify(key(item)), item]))
+-  const rows = [...unique.values()]
+-  let changed = 0
+-  for (let i = 0; i < rows.length; i += 100) {
+-    const batch = rows.slice(i,i+100)
+-    changed += await c.exec(`insert into bili_watch_history(uid,business,oid,viewed_at,title,author,bvid,${field})
+-      values ${batch.map(() => '(?,?,?,?,?,?,?,?)').join(',')}
+-      on conflict(uid,business,oid,viewed_at) do update set ${field}=excluded.${field}
+-      where bili_watch_history.${field} is null or bili_watch_history.${field}<>excluded.${field}`,
+-      batch.flatMap(x => [uid,...key(x),x.title ?? '',x.author_name ?? '',x.history?.bvid ?? x.bvid ?? '',JSON.stringify(x)]))
+-  }
+-  return { unique: rows.length, changed }
+-}
++import { key, prepare, saveRows } from '../core/plugins/watch.ts'
++export { prepare, saveRows }
+diff --git a/src/bili/manifest.ts b/src/bili/manifest.ts
+index edf4578e81dbf109f41797130e8d421da79f654a..46a9e69a0a535118715c8d2ed6f0d529bb862b69 100644
+--- a/src/bili/manifest.ts
++++ b/src/bili/manifest.ts
+@@ -91,0 +92 @@ export const domain = defineDomain({
++  replaceable: true,
+diff --git a/src/music/cloud.ts b/src/music/cloud.ts
+index 12c0589e49ac86461c7d1356e008b221b4123816..1706677d0b29551e5b59baf9b2f8ed67e587b9ab 100644
+--- a/src/music/cloud.ts
++++ b/src/music/cloud.ts
+@@ -307 +307,2 @@ export function sanitizeFileName(name: string): string {
+-  return path.basename(name).replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim()
++  // 先按两种分隔符取文件名，避免 Windows 把 a: 开头的普通标题当成驱动器号。
++  return path.posix.basename(name.replaceAll('\\', '/')).replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim()
+diff --git a/src/quark/auth.ts b/src/quark/auth.ts
+index 523febac04030e391579a19aede6e9ba246669c0..02a1108dcc9e6dcf3592b62f6c086d84918177e4 100644
+--- a/src/quark/auth.ts
++++ b/src/quark/auth.ts
+@@ -7 +7,2 @@
+-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
++import { existsSync, readFileSync, rmSync } from 'node:fs'
++import { writePrivateFile } from '../core/private-file.ts'
+@@ -34,3 +35 @@ export function saveQuarkCookie(cookie: string): QuarkCredential {
+-  // 这台机器上 writeFileSync 的 mode 不生效，写完必须 chmod
+-  writeFileSync(credentialFile(), JSON.stringify(credential, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
+-  chmodSync(credentialFile(), 0o600)
++  writePrivateFile(credentialFile(), JSON.stringify(credential, null, 2) + '\n')
+diff --git a/src/steam/runtime.ts b/src/steam/runtime.ts
+index 1ac960a9bedd035dcd22add4fee45f0c48b1f8d5..a40752d2da63ac656b7339f0140a2787b4868ad1 100644
+--- a/src/steam/runtime.ts
++++ b/src/steam/runtime.ts
+@@ -12 +12,2 @@ import { spawn } from 'node:child_process'
+-import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
++import { existsSync, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs'
++import { writePrivateFile } from '../core/private-file.ts'
+@@ -60 +60,0 @@ function stateFile(kind: Kind): string {
+-/** 写状态文件：先写再 chmod —— 光靠 writeFileSync 的 mode 在某些文件系统上不生效。 */
+@@ -62,2 +62 @@ function writeRaw(file: string, value: unknown): void {
+-  writeFileSync(file, JSON.stringify(value, null, 2) + '\n', 'utf8')
+-  chmodSync(file, 0o600)
++  writePrivateFile(file, JSON.stringify(value, null, 2) + '\n')

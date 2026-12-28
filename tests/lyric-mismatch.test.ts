@@ -8,7 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { parseKrc, pickByDuration } from '../src/music/kugou-lyric.ts'
+import { parseKrc, pickByDuration } from './legacy/music/kugou-lyric.ts'
 
 const text = readFileSync(new URL('./fixtures/idol.krc.txt', import.meta.url), 'utf8')
 const REAL_MS = 213_000

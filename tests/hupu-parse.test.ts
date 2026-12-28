@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { boardOf, parseList, parsePost, stripTags, tidOf } from '../src/hupu/api.ts'
+import { boardOf, parseList, parsePost, stripTags, tidOf } from './legacy/hupu/api.ts'
 
 const LIST_HTML = `
 <html><body>

@@ -6,13 +6,15 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, statSync } from 'node:fs'
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { assertOwnerOnly } from './fixtures/private-file.ts'
+import { writePrivateFile } from '../src/core/private-file.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseShareUrl } from '../src/quark/api.ts'
-import { normalizeCookieInput, saveQuarkCookie, loadQuarkCookie, clearQuarkCookie } from '../src/quark/auth.ts'
-import { classifyDir } from '../src/quark/fs.ts'
-import { quarkCommands } from '../src/quark/commands.ts'
+import { parseShareUrl } from './legacy/quark/api.ts'
+import { normalizeCookieInput, saveQuarkCookie, loadQuarkCookie, clearQuarkCookie } from './legacy/quark/auth.ts'
+import { classifyDir } from './legacy/quark/fs.ts'
+import { quarkCommands } from './legacy/quark/commands.ts'
 
 test('分享链接解析：带 # 的网页链接', () => {
   assert.deepEqual(parseShareUrl('https://pan.quark.cn/s/e92c3b3afb31#/list/share'), {
@@ -41,16 +43,31 @@ test('cookie 归一化：去掉 Cookie: 前缀并压缩空白', () => {
   assert.equal(normalizeCookieInput('a=1; b=2'), 'a=1; b=2')
 })
 
-test('cookie 存取：写进去能读出来，文件必须是 600', () => {
+test('cookie 存取：写进去能读出来，文件仅属主可读写', () => {
   const home = mkdtempSync(join(tmpdir(), 'astra-quark-'))
   const prev = process.env.ASTRA_HOME
   process.env.ASTRA_HOME = home
   try {
+    const file = join(home, 'quark.json')
+    writeFileSync(file, JSON.stringify({ cookie: 'legacy=1' }))
+    assert.equal(loadQuarkCookie(), 'legacy=1')
+    assert.throws(() => writePrivateFile(join(home, 'unexpected', 'quark.json'), '{}'), { code: 'PRIVATE_FILE' })
+    if (process.platform === 'win32') {
+      const root = process.env.SystemRoot!
+      try {
+        // 模拟系统 ACL 写入工具不可用。不能退回普通明文写入或覆盖旧凭据。
+        process.env.SystemRoot = ''
+        assert.throws(() => saveQuarkCookie('changed=1'), { code: 'PRIVATE_FILE' })
+      } finally {
+        process.env.SystemRoot = root
+      }
+    }
+    assert.equal(loadQuarkCookie(), 'legacy=1')
+    assert.deepEqual(readdirSync(home), ['quark.json'])
     saveQuarkCookie('b-user-id=x; __puus=y')
     const loaded = loadQuarkCookie()
     assert.equal(loaded, 'b-user-id=x; __puus=y')
-    const mode = statSync(join(home, 'quark.json')).mode & 0o777
-    assert.equal(mode, 0o600)
+    assertOwnerOnly(file)
     assert.equal(clearQuarkCookie(), true)
     assert.equal(loadQuarkCookie(), null)
   } finally {

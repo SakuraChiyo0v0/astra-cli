@@ -4,6 +4,7 @@
  * 只登记已知键，未知键直接拒绝 —— 让 AI 拼错键名时立刻知道，而不是写进去了却不生效。
  */
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
+import type { ConfigField } from './plugins/format.ts'
 import path from 'node:path'
 import { homePath } from './paths.ts'
 import { AstraError, invalidInput } from './errors.ts'
@@ -125,7 +126,7 @@ const LEGACY_DOWNLOAD_KEYS: ConfigKey[] = typeof ASTRA_CORE_ONLY !== 'undefined'
   // 国服没有公开战绩接口，只能借 PC 上客户端的 LCU：ssh 到 PC 跑脚本再把 JSON 拿回来
   { key: 'lol.saveScript', description: '单局入库脚本（如 lol_save_match.sh）；留空则用内置默认位置，找不到会明确报未配置', default: '' },
   { key: 'lol.pc', description: '跑英雄联盟客户端的 PC 的 ssh 主机名（同 ~/.ssh/config）；留空用 "pc"', default: 'pc' },
-  { key: 'lol.pc-dump-dir', description: 'PC 上存放采集脚本和 JSON 的目录（正斜杠写法，scp 用）', default: 'C:/LocalSpace/lol-dump' },
+  { key: 'lol.pc-dump-dir', description: 'PC 上存放采集脚本和 JSON 的目录（正斜杠写法，scp 用）', default: '' },
   { key: 'jm.dir', description: 'JM 本子根目录（绝对路径）；环境变量 ASTRA_JM_DIR 优先', default: '',
     validate: (v) => (v === '' || path.isAbsolute(v) ? null : '必须是绝对路径') },
   { key: 'jm.template', description: 'JM 本子落盘模板，变量 {id} {title} {author} {chapter} {chapter_title} {page} {ext}',
@@ -149,8 +150,8 @@ const DOWNLOAD_KEYS: ConfigKey[] = [
 ]
 const NOTIFY_KEYS: ConfigKey[] = [
   { key: 'notify.telegram_chat', description: 'Telegram 通知目标 chat_id（如 -1001234567890）；令牌放 ASTRA_TELEGRAM_TOKEN 或 notify.telegram_token', default: '' },
-  { key: 'notify.telegram_token', description: 'Telegram bot 令牌（建议改用环境变量 ASTRA_TELEGRAM_TOKEN）', default: '' },
-  { key: 'notify.webhook_url', description: '通用 webhook：POST JSON {"text": "..."}；可用于 Slack/钉钉/自建服务', default: '' },
+  { key: 'notify.telegram_token', description: 'Telegram bot 令牌（建议改用环境变量 ASTRA_TELEGRAM_TOKEN）', default: '', secret: true },
+  { key: 'notify.webhook_url', description: '通用 webhook：POST JSON {"text": "..."}；可用于 Slack/钉钉/自建服务', default: '', secret: true },
   { key: 'notify.feishu_webhook', description: '后台任务结束时推送到飞书群机器人的 webhook 地址；环境变量 ASTRA_FEISHU_WEBHOOK 优先', default: '',
     secret: true, validate: (v) => (v === '' || /^https:\/\/open\.(feishu\.cn|larksuite\.com)\/open-apis\/bot\/v2\/hook\//.test(v) ? null : '不是飞书机器人 webhook 地址') },
   { key: 'notify.feishu_secret', description: '飞书机器人开了签名校验时的密钥；环境变量 ASTRA_FEISHU_SECRET 优先', default: '', secret: true },
@@ -160,14 +161,27 @@ export const CONFIG_KEYS = minimal
   ? [...PROXY_KEYS, ...NOTIFY_KEYS]
   : [...MEDIA_KEYS, ...PROXY_KEYS, ...DOWNLOAD_KEYS, ...NOTIFY_KEYS]
 
-export function configureBili(active: boolean) {
-  if (!minimal) return
-  const fields = active
-    ? [...MEDIA_KEYS, ...DOWNLOAD_KEYS].filter(
-        ({ key }) => key.startsWith('bili.') || ['music.dir', 'music.ffmpeg', 'music.template'].includes(key),
-      )
-    : []
-  CONFIG_KEYS.splice(0, CONFIG_KEYS.length, ...PROXY_KEYS, ...NOTIFY_KEYS, ...fields)
+/** 从已验证的静态描述注册配置，不执行插件入口。关掉插件只隐藏键，不覆写用户数据。 */
+export function configurePlugins(active: Set<string>, fields: ConfigField[], coreProfile = minimal) {
+  if (!coreProfile) return
+  const shared = new Map<string,ConfigKey>()
+  for (const field of fields) {
+    const { rule, choices, ...definition } = field
+    shared.set(field.key, { ...definition, validate(value) {
+      if (choices && !choices.includes(value)) return '只能是 '+choices.join(' / ')
+      if (rule === 'absolute' && value !== '' && !path.isAbsolute(value)) return '必须是绝对路径'
+      if (rule === 'directoryName' && (value.trim()==='' || /[\\/:*?"<>|]/.test(value))) return '目录名为空或包含不支持的字符'
+      if (rule === 'epub' && !value.endsWith('.epub')) return '必须以 .epub 结尾'
+      return null
+    }})
+  }
+  const bili = active.has('bili')
+  const ffmpeg = bili || ['media','jm','novel'].some(id=>active.has(id))
+  for (const field of [...MEDIA_KEYS, ...DOWNLOAD_KEYS]) {
+    if ((bili && (field.key.startsWith('bili.') || ['music.dir','music.template'].includes(field.key))) ||
+         (ffmpeg && field.key === 'music.ffmpeg')) shared.set(field.key,field)
+  }
+  CONFIG_KEYS.splice(0,CONFIG_KEYS.length,...PROXY_KEYS,...NOTIFY_KEYS,...shared.values())
 }
 
 export function hasConfigKey(key: string) { return CONFIG_KEYS.some(k => k.key === key) }

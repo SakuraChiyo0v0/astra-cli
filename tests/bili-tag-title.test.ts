@@ -7,8 +7,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { tagTitleFor } from '../src/bili/download.ts'
-import type { VideoInfo } from '../src/bili/api.ts'
+import { tagTitleFor } from './legacy/bili/download.ts'
+import type { VideoInfo } from './legacy/bili/api.ts'
 
 function info(title: string): VideoInfo {
   return {

@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseMid, spaceFromUrl } from '../src/bili/space.ts'
+import { parseMid, spaceFromUrl } from './legacy/bili/space.ts'
 
 test('mid：空间链接 / mid: 前缀 / 纯数字', () => {
   assert.equal(parseMid('https://space.bilibili.com/546195'), '546195')

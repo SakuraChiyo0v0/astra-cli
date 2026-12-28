@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { AlbumDetail, AlbumEpisode, ChapterDetail } from '../src/jm/client.ts'
+import type { AlbumDetail, AlbumEpisode, ChapterDetail } from './legacy/jm/client.ts'
 
 const PNG = (() => {
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -23,10 +23,10 @@ const PNG = (() => {
 })()
 
 let jobs: typeof import('../src/core/jobs.ts')
-let jmJobs: typeof import('../src/jm/jobs.ts')
-let sub: typeof import('../src/jm/subscribe.ts')
-let commands: typeof import('../src/jm/commands.ts')
-let musicSub: typeof import('../src/music/subscribe.ts')
+let jmJobs: typeof import('./legacy/jm/jobs.ts')
+let sub: typeof import('./legacy/jm/subscribe.ts')
+let commands: typeof import('./legacy/jm/commands.ts')
+let musicSub: typeof import('./legacy/music/subscribe.ts')
 let root = ''
 
 /** 假上游：章节列表可以改，章节图片来自预先放好的文件（下载走 already_have）。 */
@@ -51,11 +51,11 @@ before(async () => {
   process.env.ASTRA_DB_URL = `sqlite:${path.join(home, 'lib.db')}`
   delete process.env.ASTRA_FEISHU_WEBHOOK
   jobs = await import('../src/core/jobs.ts')
-  jmJobs = await import('../src/jm/jobs.ts')
-  sub = await import('../src/jm/subscribe.ts')
-  commands = await import('../src/jm/commands.ts')
-  musicSub = await import('../src/music/subscribe.ts')
-  const { jmClient } = await import('../src/jm/client.ts')
+  jmJobs = await import('./legacy/jm/jobs.ts')
+  sub = await import('./legacy/jm/subscribe.ts')
+  commands = await import('./legacy/jm/commands.ts')
+  musicSub = await import('./legacy/music/subscribe.ts')
+  const { jmClient } = await import('./legacy/jm/client.ts')
   const client = jmClient()
   client.getAlbum = async () => album()
   client.getScrambleId = async () => '0'

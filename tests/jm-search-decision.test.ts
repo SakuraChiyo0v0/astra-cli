@@ -4,8 +4,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { searchDecision } from '../src/jm/commands.ts'
-import type { SearchHit } from '../src/jm/client.ts'
+import { searchDecision } from './legacy/jm/commands.ts'
+import type { SearchHit } from './legacy/jm/client.ts'
 
 function fixture(name: string): { total: number; redirectId: string | null; items: SearchHit[] } {
   return JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'))

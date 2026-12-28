@@ -1,0 +1,102 @@
+# Astra CLI 2.0.0 发行包
+
+需要 Node.js 24 或更高版本。两种压缩包提供相同的宿主、身份管理、调度和插件管理。完整包另外包含 `stable-3` 的 28 个离线插件包、签名索引和校验表。解压不会安装插件。
+
+## 先验签，再解压
+
+从 [Astra CLI 官方发布页](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.0.0) 下载两个压缩包、`upgrade.mjs`、`SHA256SUMS` 和 `release-signature.json`，保留原文件名，单独放入空目录 `assets`。仅核对 SHA256SUMS 无法确认签发者。
+
+在来源可信、与下载版本一致的 Astra CLI 源码目录执行以下命令。假设 `assets` 位于该目录的上一级。验签工具使用源码内置公钥核对四份资产、两个包内的宿主、插件索引和所有插件。它只读取文件，不运行下载的代码。
+
+```sh
+npm ci --ignore-scripts
+node scripts/verify-release.mjs ../assets ../assets/release-signature.json
+```
+
+只有验签成功才继续。在 `assets` 旁边另建空目录 `unpacked`，选择一个压缩包解压到里面。**升级旧实例必须使用完整包。** 不要合并两种压缩包，也不要覆盖旧安装。后续从 `unpacked` 运行包内的 `upgrade.mjs`，保留外面的签名文件。
+
+## 新装或迁移
+
+先确定三个绝对路径。`--signature` 指向签名文件，`--target` 指向将放置顶层 `astra.mjs` 的程序目录，`--home` 指向保存身份、数据库配置、插件和任务状态的私人目录。解压、程序和状态目录必须彼此独立，不能相互包含或经过链接。
+
+- 新装使用全新的或空的程序和状态目录。升级器会自动初始化本机身份，不需要手工生成或显示令牌。默认只装宿主。要一次安装 28 个包，请使用完整包并加 `--preset full`。
+- 旧实例支持从未修改的官方 0.93.0 首次迁移。将下方程序和状态路径改成旧实例的实际目录，确认原有本机身份可用。迁移固定使用完整预设，保留旧版本、入口备份和可识别的已停止任务，不自动恢复任务。
+- 在旧实例上预览前，先停止外部调度、常驻服务和写入方，等队列和正在执行的任务结束。备份程序目录、状态目录及独立数据库，并确认能恢复。预览不会切换入口或安装插件，但使用已有身份检查时可能更新最近使用时间。
+- 请使用干净终端。升级器拒绝环境变量 `ASTRA_TOKEN`、`ASTRA_DB_URL`、`ASTRA_PLUGIN_HOME`、`ASTRA_PLUGIN_STORE` 或 `ASTRA_PLUGIN_INDEX` 覆盖目标配置。若旧实例依赖这些变量，先核实原数据库、插件存储和身份，避免切换到其他实例。
+
+在 `unpacked` 目录选择一套命令。**先只运行预览**，核对 `data.action`、`data.preset`、包和权限、已保留任务数、启用的调度数及服务查询清单。确认后用 `data.planDigest` 替换 `PLAN_DIGEST` 再执行下一条。两次运行保留相同参数。
+
+### PowerShell
+
+```powershell
+$signature = (Resolve-Path -LiteralPath '../assets/release-signature.json').Path
+$target = Join-Path $HOME 'astra-2/bin'
+$env:ASTRA_HOME = Join-Path $HOME 'astra-2/state'
+$entry = Join-Path $target 'astra.mjs'
+$offline = Join-Path $PWD.Path 'plugins'
+$installArgs = @('--signature', $signature, '--target', $target, '--home', $env:ASTRA_HOME)
+node ./upgrade.mjs @installArgs --dry-run
+```
+
+```powershell
+node ./upgrade.mjs @installArgs --accept-plan PLAN_DIGEST
+```
+
+### macOS 和 Linux
+
+```sh
+signature="$(cd ../assets && pwd -P)/release-signature.json"
+target="$HOME/astra-2/bin"
+export ASTRA_HOME="$HOME/astra-2/state"
+entry="$target/astra.mjs"
+offline="$(pwd -P)/plugins"
+node ./upgrade.mjs --signature "$signature" --target "$target" --home "$ASTRA_HOME" --dry-run
+```
+
+```sh
+node ./upgrade.mjs --signature "$signature" --target "$target" --home "$ASTRA_HOME" --accept-plan PLAN_DIGEST
+```
+
+### 检查实际入口
+
+确认结果中 `data.active` 为 `2.0.0` 且 `data.healthy` 为 `true`。用同一终端从新程序目录核对版本、插件和帮助。后续运行也要指定同一个 `ASTRA_HOME`，再按需恢复服务与调度。状态目录和备份含私密数据，请勿分享。
+
+```sh
+node "$entry" --version
+node "$entry" plugin list
+node "$entry" plugin doctor
+node "$entry" help
+```
+
+## 按需安装、更新和开关
+
+只装了宿主时可以单独安装 Bilibili。完整包的 `$offline` 已在上文设置，指向解压目录中的 `plugins`。使用精简包或需要联网时，两条命令均省略 `--offline "$offline"`，从官方签名源获取插件。
+
+```sh
+node "$entry" plugin install bili --offline "$offline" --dry-run
+```
+
+核对 `data.packages` 中的 `bili` 和画质、分 P 依赖 `bili-media`，以及 `data.needsApproval` 和命令变化。用这次的 `data.planDigest` 确认安装。升级器和插件管理命令的摘要不能混用。
+
+```sh
+node "$entry" plugin install bili --offline "$offline" --accept-plan PLAN_DIGEST
+node "$entry" plugin doctor bili
+node "$entry" help bili
+```
+
+- 只想安装文件时，两步都加 `--disabled`。用 `plugin enable bili` 或 `plugin disable bili` 控制新调用，`plugin info bili` 查看来源、权限和依赖。
+- `plugin update bili --dry-run` 可预览在线更新。离线索引过期或落后于本机见过的序号时，换用最新正式签名包或在线源。历史发行物可继续验签，安装仍会检查索引时效。
+- 原生插件与宿主进程共享系统权限。只安装信任的插件。第三方账号需要单独登录。服务查询默认关闭，完整预设可在升级器的预览和确认步骤都加 `--service-read allow`，仅开放清单内的只读查询，已有服务主体仍需逐条精确授权。
+
+## 安装中断
+
+升级器先在状态目录内写入 `plugins/upgrade-v2.json` 收据，再预置程序版本。若空间不足或文件被占用，保留原有版本和状态，排除故障后使用同一份资产和原参数重新预览。未完成收据会使上一次确认摘要失效。Windows 只对短暂占用的原子改名做有限重试。
+
+若旧实例的收据已经就绪而入口仍在 0.93.0，可使用 `--resume` 重新预览。异常终止后若仍有升级锁，先确认所有节点的安装进程均已退出，保留现场备份，将残留的 `plugins/upgrade-v2.lock` 移到备份目录，再重新预览。切勿在进程仍运行时移走锁。遇到摘要不符或未知非空目录需核对备份，不能直接删除收据或覆盖现有数据。
+
+## 回退、只读挂载与共享实例
+
+- **入口回退**仅适用于这次从 0.93.0 迁移的实例。先停服并备份，沿用原升级参数，在预览和确认步骤都加 `--rollback`。重新切回 2.0.0 时改用 `--resume` 并重新核对计划。插件清单、开关或注册代号已变化，或有新增可恢复任务时，会拒绝切换。回退只切换程序入口，不撤销业务写入或恢复数据库。
+- **只读程序挂载**仅适用于已预置相同 `releases/2.0.0` 版本目录的旧实例。加 `--prepare-only` 后仍会准备状态和插件，但不会替换程序入口。由部署方核对 `data.activateSha256`，在挂载来源切换到相符的入口，再从实际服务环境验证版本。
+- **多个节点共享状态目录**时，首次操作和后续操作均需指定 `--shared-home`。同一时间只允许绑定的节点执行任务。只有先从外部确认旧容器已离线、没有遗留进程，才可在接管节点使用 `--shared-home --rebind-node` 预览和确认重新绑定。不要让两个执行器同时工作。
+- 出现 `UPGRADE_STALE` 时重新预览。`UPGRADE_BUSY` 或 `UPGRADE_BLOCKED` 表示需要检查写入方、任务、身份和插件状态。若校验或切换失败，保留旧版本、原令牌和迁移记录，先检查实际入口和备份，不要强删锁或修改摘要。

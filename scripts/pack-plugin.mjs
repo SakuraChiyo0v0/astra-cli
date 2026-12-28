@@ -9,12 +9,13 @@ import path from 'node:path'
 import { hash, indexSchema, manifestSchema } from '../src/core/plugins/format.ts'
 import { unpack } from '../src/core/plugins/package.ts'
 const { values } = parseArgs({ options: {
-  source: { type: 'string', default: 'src/beatsaver' },
+  source: { type: 'string', default: 'tests/legacy/beatsaver' },
   out: { type: 'string', default: '.data/local-plugins' },
   'test-pair': { type: 'boolean' },
 } })
 const root = path.resolve(values.out)
 const source = path.resolve(values.source)
+if (source === path.resolve('tests/legacy/beatsaver')) await (await import('./prepare-compat.mjs')).prepareCompat()
 const { version: host } = JSON.parse(readFileSync('package.json', 'utf8'))
 const base = manifestSchema.parse(JSON.parse(readFileSync(path.join(source,'plugin.json'), 'utf8')))
 if (values['test-pair'] && (base.id !== 'beatsaver' || base.version !== '1.0.0')) throw new Error('演练仅支持 BeatSaver 1.0.0')

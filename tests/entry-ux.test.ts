@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { commandGroup, groupCommands, restoreCommandFlags } from '../src/main.ts'
+import { commandGroup, groupCommands, restoreCommandFlags } from './fixtures/compat-host.ts'
 import { renderTable } from '../src/core/output.ts'
 import { getConfig, setConfig } from '../src/core/config.ts'
 import path from 'node:path'

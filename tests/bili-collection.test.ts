@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseCollectionRef, readSeason } from '../src/bili/collection.ts'
+import { parseCollectionRef, readSeason } from './legacy/bili/collection.ts'
 
 test('收藏夹：ref 与链接都认', () => {
   assert.deepEqual(parseCollectionRef('fav:123456'), { kind: 'fav', id: '123456' })

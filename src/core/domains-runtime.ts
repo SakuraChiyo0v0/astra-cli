@@ -13,6 +13,7 @@
 import type { DomainEntry, DomainModule } from './domain.ts'
 
 let entries: DomainEntry[] = []
+let plugins: DomainEntry[] = []
 let allowed: Set<string> | undefined
 export let domainRevision = 0
 export function setAvailableDomains(names: Set<string>) { allowed = names }
@@ -20,9 +21,15 @@ const loaded = new Map<string, Promise<DomainModule>>()
 
 export function setDomainEntries(list: DomainEntry[]): void {
   entries = list
+  plugins = []
   allowed = undefined
   domainRevision++
   loaded.clear()
+}
+
+/** 插件生命周期与当前目录同代，不污染旧域注册表或复用上一代缓存。 */
+export function setPluginDomains(next: DomainEntry[]) {
+  plugins = next
 }
 
 export function domainNames(): string[] {
@@ -53,5 +60,6 @@ export async function loadDomain(name: string): Promise<DomainModule> {
 export async function loadAllDomains(): Promise<DomainModule[]> {
   const out: DomainModule[] = []
   for (const e of entries) if (!allowed || allowed.has(e.name)) out.push(await loadDomain(e.name))
+  for (const e of plugins) out.push(await e.load())
   return out
 }

@@ -4,10 +4,10 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chooseOriginal } from '../src/music/original.ts'
-import { verifyRoute } from '../src/music/verify-route.ts'
-import { probeFile } from '../src/music/audio.ts'
-import type { Track } from '../src/music/netease.ts'
+import { chooseOriginal } from './legacy/music/original.ts'
+import { verifyRoute } from './legacy/music/verify-route.ts'
+import { probeFile } from './legacy/music/audio.ts'
+import type { Track } from './legacy/music/netease.ts'
 
 const { tracks, hits }: {tracks: Track[], hits: Track[]} =
   JSON.parse(readFileSync(new URL('./fixtures/artist-original.json',import.meta.url),'utf8'))

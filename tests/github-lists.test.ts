@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, draft, parsePlan, preview, lists, stars } from '../src/github/lists.ts'
+import { apply, draft, parsePlan, preview, lists, stars } from './legacy/github/lists.ts'
 
 const login = 'demo'
 const star = { id: 'one', nameWithOwner: 'org/tool', viewerHasStarred: true, isPrivate: false, isArchived: false }

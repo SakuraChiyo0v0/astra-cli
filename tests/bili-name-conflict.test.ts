@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveTargetPath, type Occupancy } from '../src/bili/download.ts'
+import { resolveTargetPath, type Occupancy } from './legacy/bili/download.ts'
 
 const free = (): Occupancy => ({ state: 'free' })
 const taken = (bvid: string | null = null): Occupancy => ({ state: 'taken', bvid })

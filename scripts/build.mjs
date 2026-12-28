@@ -19,12 +19,13 @@ import path from 'node:path'
 import { legacyCatalog, writeCatalog } from './catalog.mjs'
 import { DOMAINS } from '../src/domains.ts'
 
-const profile = process.argv[2] ?? 'compat'
+// 日常构建与发布统一使用精简宿主。旧实现只用于显式的迁移对比和回归测试。
+const profile = process.argv[2] ?? 'core'
 if (!['compat', 'pilot', 'core'].includes(profile)) throw new Error('未知构建档案')
-const root = profile === 'compat' ? 'dist' : `.data/build/${profile}`
+const root = process.argv[2] === undefined ? 'dist' : `.data/build/${profile}`
 const include = name => profile === 'compat' ||
   (profile === 'pilot' ? name !== 'beatsaver' : ['auth', 'schedule'].includes(name))
-const groups = await legacyCatalog(include)
+const groups = await legacyCatalog(include, profile)
 // 源码入口只使用完整目录，精简构建不得重写它。
 if (profile === 'compat') writeCatalog('.data/legacy.json', groups)
 
@@ -35,7 +36,8 @@ const profileDomains = {
     b.onLoad({ filter: /[\\/]src[\\/]domains\.ts$/ }, () => ({
       contents: `export const DOMAINS = [${groups.map(({ name }) => {
         if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error('无效领域名')
-        return `{name:'${name}',load:async ()=>(await import('./${name}/manifest.ts')).domain}`
+        const base = DOMAINS.some(d => d.name === name) ? './' : '../tests/legacy/'
+        return `{name:'${name}',load:async ()=>(await import('${base}${name}/manifest.ts')).domain}`
       })}]`,
       loader: 'ts',
     }))
@@ -125,17 +127,29 @@ const result = await build({
   external: ['node:*'],
   // shebang 来自 src/main.ts 第一行，esbuild 会保留；banner 会排在 shebang 之后
   banner,
-  plugins: [inlineSteamPem, stubLzma, ...(profile === 'compat' ? [] : [profileDomains])],
+  plugins: [inlineSteamPem, stubLzma, ...(profile === 'core' ? [] : [profileDomains])],
   define: { ASTRA_VERSION: JSON.stringify(version), ASTRA_CORE_ONLY: String(profile === 'core') },
   legalComments: 'none',
   logLevel: 'warning',
 })
 
-for (const { name } of DOMAINS.filter(entry => !include(entry.name))) {
-  if (Object.keys(result.metafile.inputs).some(file => file.startsWith(`src/${name}/`))) {
+const builtins = new Set(DOMAINS.map(e => e.name))
+if (profile === 'core') {
+  for (const input of Object.keys(result.metafile.inputs)) {
+    const folder = /^src\/([^/]+)\//.exec(input)?.[1]
+    if ((folder && folder !== 'core' && !builtins.has(folder)) || input.startsWith('tests/')) {
+      throw new Error('正式宿主越过核心边界 ' + input)
+    }
+  }
+}
+const candidates = profile === 'core' ? DOMAINS : (await import('../tests/fixtures/compat-domains.ts')).DOMAINS
+for (const { name } of candidates.filter(entry => !include(entry.name))) {
+  if (Object.keys(result.metafile.inputs).some(file => file.startsWith(`src/${name}/`) || file.startsWith(`tests/legacy/${name}/`))) {
     throw new Error(`宿主仍含 ${name} 代码`)
   }
 }
+if (profile === 'core' && Object.keys(result.metafile.inputs).some(file=>/node_modules\/(steam-user|steam-session|lzma)\//.test(file)))
+  throw new Error('精简宿主不能包含 Steam 等领域专属依赖')
 writeCatalog(`${outdir}/legacy.json`, groups)
 // 入口桩。`__astraEntry` 告诉 main.ts「我是被桩当入口启动的」—— main 靠比对 argv[1]
 // 和自己的路径判断要不要执行，经桩启动时两者不同（见 src/main.ts 的 isEntry）。

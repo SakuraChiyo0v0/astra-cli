@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parsePageSelection } from '../src/bili/pages.ts'
+import { parsePageSelection } from './legacy/bili/pages.ts'
 
 test('单个 P 号 → 0-based 下标', () => {
   assert.deepEqual(parsePageSelection('2').indexes, [1])

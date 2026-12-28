@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { intervalMinutesOf, nextInterval } from '../src/music/subscribe.ts'
+import { intervalMinutesOf, nextInterval } from './legacy/music/subscribe.ts'
 
 const base = { base: 5, max: 640, factor: 2 }
 

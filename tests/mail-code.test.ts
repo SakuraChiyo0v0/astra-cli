@@ -6,9 +6,9 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { extractCode, oneLine } from '../src/mail/code.ts'
-import { decodeQuotedPrintable, decodeWords, extractText, parseHeaders, readHeaders } from '../src/mail/mime.ts'
-import { guessHost, maskSecret } from '../src/mail/store.ts'
+import { extractCode, oneLine } from './legacy/mail/code.ts'
+import { decodeQuotedPrintable, decodeWords, extractText, parseHeaders, readHeaders } from './legacy/mail/mime.ts'
+import { guessHost, maskSecret } from './legacy/mail/store.ts'
 
 test('mail: 6 位验证码', () => {
   assert.equal(extractCode('Apple', '您的 Apple ID 验证码为：\n382015\n请勿分享。'), '382015')

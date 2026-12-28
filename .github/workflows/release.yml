@@ -1,0 +1,208 @@
+name: 发布 Astra CLI 2.0.0
+on:
+  push:
+    tags: ['v2.0.0']
+
+permissions:
+  contents: read
+concurrency:
+  group: astra-cli-release-v2.0.0
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: 构建和验签 / Ubuntu / Node 24.18.0
+    if: github.repository == 'SakuraChiyo0v0/astra-cli' && github.ref == 'refs/tags/v2.0.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact: ${{ steps.seal.outputs.artifact }}
+      fingerprint: ${{ steps.seal.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.18.0'
+      - name: 核对标签、主分支和待发布版本
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/tags/v2.0.0 ]]
+          [[ "$(git rev-parse "$GITHUB_REF^{commit}")" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/master
+          [[ "$(node -p 'require("./package.json").version')" == 2.0.0 ]]
+          git ls-files --error-unmatch release/release-signature.json deploy/upgrade.mjs
+          node --check deploy/upgrade.mjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build
+      - run: node --test "tests/release*.test.ts"
+      - name: 下载固定批次，构建两份发行包，离线验签和试装
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugins="$RUNNER_TEMP/astra-stable-3"
+          node scripts/fetch-stable.mjs "$plugins"
+          node scripts/release.mjs "$plugins" verified-assets
+          cp release/release-signature.json verified-assets/
+          node scripts/verify-release.mjs verified-assets verified-assets/release-signature.json
+          node scripts/verify-profiles.mjs dist/astra.mjs --offline "$plugins"
+      - name: 记录验收通过的五个文件的联合摘要
+        id: seal
+        working-directory: verified-assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(SHA256SUMS astra-cli-v2.0.0-full.tar.gz astra-cli-v2.0.0.tar.gz release-signature.json upgrade.mjs)
+          fingerprint=$(sha256sum --binary "${files[@]}" | sha256sum --binary | cut -d' ' -f1)
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          echo "artifact=astra-cli-2.0.0-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.seal.outputs.artifact }}
+          path: verified-assets/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  reproduce:
+    name: 重建和离线试装 / ${{ matrix.os }} / Node ${{ matrix.node }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: '26.7.0' }
+          - { os: windows-latest, node: '24.18.0' }
+          - { os: windows-latest, node: '26.7.0' }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: verified-assets
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - run: node --test "tests/release*.test.ts"
+      - name: 先验签再解包，独立重建并比对签名覆盖的全部文件
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check deploy/upgrade.mjs
+          cmp release/release-signature.json verified-assets/release-signature.json
+          node scripts/verify-release.mjs verified-assets verified-assets/release-signature.json
+          mkdir extracted
+          tar -xzf verified-assets/astra-cli-v2.0.0-full.tar.gz -C extracted
+          plugins=$(node -p 'require("node:path").resolve("extracted/plugins")')
+          node scripts/release.mjs "$plugins" rebuilt
+          node scripts/verify-release.mjs rebuilt release/release-signature.json
+          for file in SHA256SUMS astra-cli-v2.0.0-full.tar.gz astra-cli-v2.0.0.tar.gz upgrade.mjs; do
+            cmp "rebuilt/$file" "verified-assets/$file"
+          done
+          node scripts/verify-profiles.mjs dist/astra.mjs --offline "$plugins"
+
+  publish:
+    name: 核对草稿并发布
+    needs: [build, reproduce]
+    if: github.repository == 'SakuraChiyo0v0/astra-cli' && github.ref == 'refs/tags/v2.0.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # 写权限任务不检出代码，不运行 npm、插件或发行包中的任何文件。
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: verified-assets
+      - name: 核对下载工件的精确文件名、类型和联合摘要
+        working-directory: verified-assets
+        shell: bash
+        env:
+          EXPECTED: ${{ needs.build.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          files=(SHA256SUMS astra-cli-v2.0.0-full.tar.gz astra-cli-v2.0.0.tar.gz release-signature.json upgrade.mjs)
+          [[ "$(find . -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 5 ]]
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" && -s "$file" ]]
+          done
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$(sha256sum --binary "${files[@]}" | sha256sum --binary | cut -d' ' -f1)" == "$EXPECTED" ]]
+          # 明确采用二进制读法，再把 GNU 输出的星号规范为清单约定的第二个空格。
+          sha256sum --binary astra-cli-v2.0.0-full.tar.gz astra-cli-v2.0.0.tar.gz upgrade.mjs \
+            | sed 's/ \*/  /' | cmp - SHA256SUMS
+      - name: 校验标签和 GitHub 每份资产，再公开发行
+        working-directory: verified-assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=v2.0.0
+          base="repos/$GH_REPO"
+          files=(SHA256SUMS astra-cli-v2.0.0-full.tar.gz astra-cli-v2.0.0.tar.gz release-signature.json upgrade.mjs)
+          verify_tag() {
+            local meta
+            meta=$(gh api "$base/git/ref/tags/$tag")
+            if [[ "$(jq -r .object.type <<< "$meta")" == tag ]]; then
+              meta=$(gh api "$base/git/tags/$(jq -r .object.sha <<< "$meta")")
+            fi
+            jq -e --arg sha "$GITHUB_SHA" '.object.type=="commit" and .object.sha==$sha' <<< "$meta" >/dev/null
+          }
+          release_id() {
+            gh api --paginate "$base/releases?per_page=100" --jq '.[]|select(.tag_name=="v2.0.0")|.id'
+          }
+          verify_tag
+          rid=$(release_id)
+          if [[ -z "$rid" ]]; then
+            cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          ## Astra CLI 2.0.0
+
+          业务功能现由独立插件提供。按需安装 Bilibili、BeatSaver、GitHub 等插件，也可通过完整预设安装全部 28 个包。安装、更新和权限变更都可以先查看计划。
+
+          - 精简包 `astra-cli-v2.0.0.tar.gz` 适用于按需在线安装。
+          - 完整包 `astra-cli-v2.0.0-full.tar.gz` 附带 stable-3 签名索引和全部离线插件。
+          - 请使用 Node.js 24 或更高版本。已有实例请先备份，再按升级指引迁移，勿直接覆盖旧目录。
+          - [验签、安装和升级说明](https://github.com/SakuraChiyo0v0/astra-cli/blob/v2.0.0/docs/release-assets.md)
+          - [独立插件发行批次](https://github.com/SakuraChiyo0v0/astra-plugins/releases/tag/stable-3)
+          NOTES
+            gh release create "$tag" --verify-tag --draft --title 'Astra CLI 2.0.0' \
+              --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}"
+            rid=$(release_id)
+          fi
+          # 重跑只接受完全一致的草稿或正式发行，不覆盖或删除已有文件。
+          [[ "$rid" =~ ^[0-9]+$ ]]
+          verify_assets() {
+            local meta="$1" name digest size
+            jq -e --arg t "$tag" --argjson id "$rid" \
+              '.id==$id and .tag_name==$t and (.prerelease|not) and (.assets|length==5)' <<< "$meta" >/dev/null
+            for name in "${files[@]}"; do
+              digest=$(sha256sum "$name" | cut -d' ' -f1)
+              size=$(wc -c < "$name")
+              jq -e --arg n "$name" --arg d "sha256:$digest" --argjson s "$size" \
+                'any(.assets[]; .name==$n and .state=="uploaded" and .digest==$d and .size==$s)' <<< "$meta" >/dev/null
+            done
+          }
+          draft=$(gh api "$base/releases/$rid")
+          verify_assets "$draft"
+          verify_tag
+          if jq -e '.draft == true' <<< "$draft" >/dev/null; then
+            gh api --method PATCH "$base/releases/$rid" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+          fi
+          public=$(gh api "$base/releases/tags/$tag")
+          jq -e '.draft==false and .prerelease==false' <<< "$public"
+          verify_assets "$public"
+          verify_tag

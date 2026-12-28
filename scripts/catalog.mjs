@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export async function legacyCatalog(include = () => true) {
+export async function legacyCatalog(include = () => true, profile = 'compat') {
+  if (profile !== 'core') await (await import('./prepare-compat.mjs')).prepareCompat()
   const home = mkdtempSync(join(tmpdir(), 'astra-build-'))
   const prior = process.env.ASTRA_HOME
   process.env.ASTRA_HOME = home
   try {
-    const { DOMAINS } = await import('../src/domains.ts')
+    const { DOMAINS } = profile === 'core' ? await import('../src/domains.ts') : await import('../tests/fixtures/compat-domains.ts')
     const groups = []
     const names = new Set()
     // 捕获原帮助里的 DB / Lib 分界，裁剪领域时保留每一组的相对位置。
@@ -48,5 +49,5 @@ export function writeCatalog(file, groups) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  writeCatalog('.data/legacy.json', await legacyCatalog())
+  writeCatalog('.data/legacy.json', await legacyCatalog(undefined, process.argv[2] ?? 'core'))
 }

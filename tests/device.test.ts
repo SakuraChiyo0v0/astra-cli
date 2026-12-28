@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bitrateForTarget, heightLadder } from '../src/media/shrink.ts'
-import { emptyStore, pickDevice, mapPath, resolveDevice } from '../src/device/store.ts'
-import type { Device } from '../src/device/types.ts'
+import { bitrateForTarget, heightLadder } from './legacy/media/shrink.ts'
+import { emptyStore, pickDevice, mapPath, resolveDevice } from './legacy/device/store.ts'
+import type { Device } from './legacy/device/types.ts'
 
 function dev(over: Partial<Device>): Device {
   return { name: 'x', kind: 'local', caps: ['ffmpeg'], addedAt: 'now', ...over }

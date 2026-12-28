@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { curlArgs, pickTransport } from '../src/pixiv/api.ts'
+import { curlArgs, pickTransport } from './legacy/pixiv/api.ts'
 
 test('curl 参数：带 cookie + 代理时三样都在', () => {
   const args = curlArgs('https://www.pixiv.net/ajax/illust/1', 'PHPSESSID=abc', 'http://mihomo:7890')

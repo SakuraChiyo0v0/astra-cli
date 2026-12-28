@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { accountIdFromSteamId64, apiKeyDigest, validateSteamId64 } from '../src/steam/auth.ts'
+import { accountIdFromSteamId64, apiKeyDigest, validateSteamId64 } from './legacy/steam/auth.ts'
 
 test('SteamID64 形状：17 位、以 7656 开头', async () => {
   assert.equal(validateSteamId64('76561197960265729'), null)
@@ -43,7 +43,7 @@ test('凭据读写：空库时返回 null，不抛异常', async () => {
   const prev = process.env.ASTRA_HOME
   process.env.ASTRA_HOME = home
   try {
-    const { loadSteamCredentials } = await import('../src/steam/auth.ts')
+    const { loadSteamCredentials } = await import('./legacy/steam/auth.ts')
     assert.equal(loadSteamCredentials(), null)
   } finally {
     if (prev === undefined) delete process.env.ASTRA_HOME

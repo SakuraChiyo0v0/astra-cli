@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SqliteConn } from '../src/core/db/sqlite.ts'
-import { saveRows, prepare, collect } from '../src/bili/history-archive.ts'
+import { saveRows, prepare, collect } from './legacy/bili/history-archive.ts'
 
 const item={id:1,business:'archive',view_at:10000,title:'测试'}
 test('归档区分重看、账号和内容类型，两端重合不重复', async()=>{

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { parseTime, mediaInfo, extractAudio } from '../src/media/tools.ts'
+import { parseTime, mediaInfo, extractAudio } from './legacy/media/tools.ts'
 
 test('时间解析：秒 / 分:秒 / 时:分:秒', async () => {
   assert.equal(parseTime('12.5'), 12.5)

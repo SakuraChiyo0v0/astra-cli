@@ -7,26 +7,23 @@
 
 **不依赖常驻进程**。默认状态在一个目录里的 SQLite；要换 PostgreSQL 用 `astra db use`。
 
-## 现在有什么
+## 从哪里开始
 
-P4 开发版把 Bilibili 的 44 条命令迁到独立插件仓。精简宿主可按需安装 `bili`，同时安装处理分 P 和画质的 `bili-media`。两个包目前只用于本地验收。见[安装与权限](docs/plugins.md#bilibili-本地试点)和[实施记录](docs/归档/2026-12-28%20Astra%20插件化%20P4.md)。
+Astra 2.0 的主程序提供身份、配置、数据库、资产库、任务、调度、MCP 和插件管理。全新核心有 77 条公开命令。[独立插件仓](https://github.com/SakuraChiyo0v0/astra-plugins)提供 27 个业务插件和 1 个共享库，完整安装共 417 条公开命令。
 
-P3 开发版可以从[独立插件仓](https://github.com/SakuraChiyo0v0/astra-plugins)安装和更新 BeatSaver。精简宿主不包含地图业务代码。按[插件指南](docs/plugins.md)创建隔离实例，试用在线安装、离线导入、开关和回退。已发布的 0.93.0 主程序没有这组预览命令。
+1. 从[正式发行页](https://github.com/SakuraChiyo0v0/astra-cli/releases)选择精简包或带离线插件的完整包。需要 Node.js 24 以上。先按[验签与升级](docs/release-assets.md)核对五份资产，安装到独立的程序目录和状态目录。
+2. 已有官方 0.93.0 实例用完整包升级。保留原令牌、数据库和 0.93.0 执行器，先预览再确认。安装新的宿主版本时不要直接覆盖旧入口。
+3. 在已初始化的本机实例中运行 `astra plugin search`、`astra plugin install bili --dry-run`。检查来源、依赖和权限，执行 `astra plugin install bili --accept-plan <planDigest>`，再运行 `astra help bili`。暂停用 `astra plugin disable bili`，重新启用用 `astra plugin enable bili`。
 
-| 能力域 | 能做什么 | 命令数 |
-|-|-|-|
-| [GitHub](docs/github.md) | 订阅仓库和作者、发现项目、分类整理 Star、巡检 CI 与上游 | 11 |
-| **音乐**（网易云） | 找歌 → 判断版本 → 取最高音质 → 写标签/封面/歌词 → 存进曲库 → 存量重排 | 36 |
-| **B 站** | 视频 / 分 P / 收藏夹 / 合集 / UP 主投稿下载，音视频合并，字幕，弹幕，热门 | 41 |
-| **媒体处理** | 抽音轨、裁剪、转码、截图、拼接、水印（对本地文件） | 8 |
-| **Steam** | 愿望单（带价格/折扣）、公开库存、玩家资料 | 18 |
-| **VRChat** | 好友、通知、世界、实例、群组、头像、收藏、经济 | 32 |
-| **漫画** | 搜本 / 看信息 / 按车号下载（解混淆）/ 后台任务 / 连载订阅 | 13 |
-| **小说** | 按书名找书、打 EPUB、追更（三个书源） | 13 |
-| **邮箱** | 读验证码（IMAP 只读，不删信不标已读） | 7 |
-| **资产库** | 存储根、对账、查找、校验、重复、认领已有文件 | 9 |
-| **会话存档** | 把 Hermes 的 state.db 增量写进库（`hermes.sessions` / `messages`） | 1 |
-| 基础设施 | 统一输出、配置、飞书通知、自检、后台任务、备份、审计 | 10 |
+详见[插件管理与开发](docs/plugins.md)、[共享任务](docs/domain-jobs.md)、[外部 CLI 适配](docs/external.md)和 [MCP 授权](docs/MCP.md)。下面的业务示例假设安装了对应插件。部分命令还需要登录、外部工具或自有数据目录。
+
+| 能力 | 插件及公开命令数 |
+|---|---|
+| 媒体和图文 | `music` 54、`bili` 44、`media` 8、`comic` 8、`jm` 13、`novel` 13、`pixiv` 14、`douyin` 14 |
+| 游戏与社区 | `vr` 32、`steam` 18、`epic` 5、`beatsaver` 3、`lol` 8、`heybox` 9、`hupu` 8、`x` 13 |
+| 文件与设备 | `cloud` 10、`quark` 15、`device` 4、`model` 7、`archive` 1 |
+| 个人工具 | [`github`](docs/github.md) 11、`mail` 7、`llm` 7、`booth` 4、`xianyu` 9、`weather` 1 |
+| 共享库 | `bili-media` 负责分 P 和画质选择，不增加 CLI 命令 |
 
 **代理**：`proxy.url` / `include` / `exclude` 按域名决定哪些请求走代理，
 Steam 这类被墙的域名走代理，B 站和网易云保持直连（它们对代理 IP 更敏感）。
@@ -231,25 +228,16 @@ Steam 的凭据（Web API key + SteamID64）同样权限 600，存在 `steam-cre
 
 ## 开发
 
-需要 Node ≥ 24（直接跑 `.ts`，用到 `node:sqlite`）。B 站能力另需 ffmpeg。
+需要 Node.js 24 以上。媒体测试还需 FFmpeg。
 
 ```sh
-npm install
-npm run astra -- music get アイドル YOASOBI
-npm run check      # 类型检查 + 测试 + 打包
+npm ci
+npm run build
+npm run astra -- help
+npm run check
 ```
 
-打包产物自 0.70 起不再是「单个 240KB 的 astra.mjs」：现在是 **入口 `dist/astra.mjs` + `dist/releases/<版本>/chunks/`**
-（0.75.0 实测 9.9 MB）。部署时**两者都要拷到 `bin/` 下**并保持相对路径——
-只拷入口会立刻报 `ERR_MODULE_NOT_FOUND`，且 `help` 之类子命令全挂：
-
-```sh
-# 正确：连 releases 一起拷
-docker run --rm -v /volume1/docker/astra/bin:/b \
-  -v /volume1/docker/hermes/data/astra-src/dist:/d alpine \
-  sh -c 'cp /d/astra.mjs /b/ && mkdir -p /b/releases && cp -r /d/releases/* /b/releases/ && chmod 755 /b/astra.mjs'
-```
-
+`node src/main.ts help` 和 `node dist/astra.mjs help` 默认只加载核心。`npm run build:compat` 用于旧版回归，输出单独放在 `.data/build/compat`。正式打包会核对输入清单，阻止旧业务实现和专用运行库进入核心。升级一个已部署实例请使用经过签名的发行包。
 部署见 [部署手册](deploy/部署手册.md)（照着做）与 [架构说明](deploy/README.md)；
 Hermes 用的 skill 在 [skills/music/SKILL.md](skills/music/SKILL.md)、[skills/bili/SKILL.md](skills/bili/SKILL.md)、
 [skills/comic/SKILL.md](skills/comic/SKILL.md)、[skills/lib/SKILL.md](skills/lib/SKILL.md)、
@@ -258,16 +246,15 @@ Hermes 用的 skill 在 [skills/music/SKILL.md](skills/music/SKILL.md)、[skills
 ## 目录
 
 ```
-src/core/    输出约定、错误、配置、HTTP、按域代理、数据库、通知、命令框架、通用任务骨架、路径模板、二维码、ffmpeg 执行器、音频标签
-src/music/lx/ 洛雪音源宿主（vm 沙箱）与音源管理
-src/music/   网易云接口、版本判断、酷我同曲匹配、取链、下载、标签、曲库、订阅、逐字歌词
-src/bili/    B 站接口、wbi 签名、DASH 下载与合并、收藏夹/合集/UP 投稿、扫码登录
-src/steam/   Steam 愿望单、库存、玩家资料、凭据
-src/comic/   漫画移动端 API、解混淆、下载、后台任务、订阅
-src/novel/   小说书源（8novel / lnovel / 努努书坊）、EPUB 打包、繁转简
-src/archive/ Hermes 会话存档：state.db → hermes.sessions / messages
-tests/       node:test；夹具是真实抓取的响应和 ffmpeg 生成的真实音视频
-docs/        归档（每件事的"踩过的坑"）、PLAN（进度与待办）
+src/main.ts          入口与路由
+src/core/            公共服务、数据库、资产、任务、认证、配置
+src/core/plugins/    注册、依赖解析、签名校验、调度绑定、SDK
+src/auth/            主体与令牌管理
+src/schedule/        调度管理
+tests/fixtures/      业务回归夹具与旧版登记表
+scripts/             构建、跨仓验证与发行校验
+deploy/              安装升级器和部署手册
+docs/                协议、操作指南和归档
 ```
 
 ## 设计取向
@@ -278,8 +265,6 @@ docs/        归档（每件事的"踩过的坑"）、PLAN（进度与待办）
 4. **宁可没有，也不给错的**：逐字歌词时长对不上就放弃；下错歌比不下更糟
 5. **长任务不占住 AI**：批量走后台任务，命令立刻返回 job id
 
-## 还可以做什么
+## 开发新能力
 
-大多数能力在 [astrahub](../astrahub/) 里已经有实现可以借鉴，对照见 [docs/astrahub-对照.md](docs/astrahub-对照.md)。
-最近补完的是 B 站弹幕 / 热门 / 每周必看和整个媒体处理域。
-还值得做的：B 站稍后再看（需登录）、图片处理、媒体拼接与水印。
+新业务放在 [astra-plugins](https://github.com/SakuraChiyo0v0/astra-plugins)。主仓已移除 27 个旧业务目录。[兼容性测试](docs/compat-tests.md)按固定提交与补丁离线重建对照文件。现有旧版任务使用迁移时保留、逐文件核验的 0.93.0 发行物。加插件无需修改主仓业务登记表。

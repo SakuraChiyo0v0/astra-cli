@@ -52,10 +52,11 @@ function verifyRelease(home, values) {
   run('auth', 'owner-token')
   const astra = run('version').version
   const initial = run('help').commands.length
-  assert.equal(initial, 75)
+  assert.equal(initial, 77)
   assert.deepEqual(run('plugin', 'list').items, [])
   const index = run('plugin', 'search', 'beatsaver', ...source)
-  assert.equal(index.source, 'preview')
+  if (values.online) assert.equal(index.source, 'stable')
+  else assert.ok(['preview', 'stable'].includes(index.source))
   assert.equal(index.transport, values.online ? 'https' : 'offline')
   const states = []
   function change(version, action, ...params) {
@@ -73,7 +74,7 @@ function verifyRelease(home, values) {
     const ref = index.packages.find((item) => item.id === 'beatsaver' && item.version === version)
     assert.ok(ref && ref.compatible && !ref.revoked)
     assert.equal(pin.version, version)
-    assert.equal(pin.source, 'preview')
+    assert.equal(pin.source, index.source)
     assert.ok(pin.active && pin.enabled)
     assert.equal(pin.sha256, ref.sha256)
     assert.equal(run('help').commands.length, initial + 3)

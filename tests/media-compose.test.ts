@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { positionExpr, pickFont } from '../src/media/compose.ts'
+import { positionExpr, pickFont } from './legacy/media/compose.ts'
 
 test('水印位置：用 text_w/text_h 而不是 w/h', async () => {
   assert.equal(positionExpr('top-left'), '20:20')

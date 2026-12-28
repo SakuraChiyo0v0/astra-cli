@@ -10,10 +10,10 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { albumArtistsFor, isCompilation, primaryArtist, COMPILATION_ARTIST } from '../src/music/album-artist.ts'
-import { albumArtistsFrom } from '../src/music/netease.ts'
-import { templateFor } from '../src/music/download.ts'
-import { renderTemplate } from '../src/music/paths.ts'
+import { albumArtistsFor, isCompilation, primaryArtist, COMPILATION_ARTIST } from './legacy/music/album-artist.ts'
+import { albumArtistsFrom } from './legacy/music/netease.ts'
+import { templateFor } from './legacy/music/download.ts'
+import { renderTemplate } from './legacy/music/paths.ts'
 
 /** 群星专辑的曲目：每首歌的 ar 只有它自己的歌手。 */
 const COMPILATION_TRACK = { albumArtists: ['群星'], trackArtists: ['王菲'], albumId: '388647552' }

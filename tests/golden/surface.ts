@@ -11,7 +11,7 @@
 import { CONFIG_KEYS } from '../../src/core/config.ts'
 import { describeCommand } from '../../src/core/command.ts'
 import { getCommandRegistry } from '../../src/core/registry.ts'
-import { route } from '../../src/main.ts'
+import { route } from '../fixtures/compat-host.ts'
 
 /** 覆盖各类校验器的探针：空、绝对/相对路径、数字边界、枚举、URL 形态。 */
 const PROBES = [

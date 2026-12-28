@@ -10,14 +10,14 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-let data: typeof import('../src/vr/data.ts')
-let api: typeof import('../src/vr/api.ts')
+let data: typeof import('./legacy/vr/data.ts')
+let api: typeof import('./legacy/vr/api.ts')
 let confirm: typeof import('../src/core/confirm.ts')
 
 before(async () => {
   process.env.ASTRA_HOME = mkdtempSync(path.join(tmpdir(), 'astra-vr-'))
-  data = await import('../src/vr/data.ts')
-  api = await import('../src/vr/api.ts')
+  data = await import('./legacy/vr/data.ts')
+  api = await import('./legacy/vr/api.ts')
   confirm = await import('../src/core/confirm.ts')
 })
 

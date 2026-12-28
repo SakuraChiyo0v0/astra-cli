@@ -11,7 +11,7 @@ import path from 'node:path'
 import { SqliteConn, sqliteDialect } from '../src/core/db/sqlite.ts'
 import { migrate } from '../src/core/db/migrations.ts'
 import {
-  addRoot, assetEvents, listRoots, recordDownload, removeRoot, scan, stats, whereAsset,
+  addRoot, adopt, assetEvents, findAssets, listRoots, recordDownload, removeRoot, scan, stats, whereAsset,
 } from '../src/core/db/library.ts'
 import type { Database } from '../src/core/db/index.ts'
 
@@ -61,6 +61,28 @@ test('路径没变时全部 unchanged，不产生 moved/missing', async () => {
   }
 })
 
+test('资产相对路径规范化，旧本机分隔符不造成重复入库或绕过保留保护', async () => {
+  const { db, root, close } = setup()
+  try {
+    await migrate(db)
+    const local = path.join('A', 'legacy.flac')
+    const id = await seed(db, root, local, 'data')
+    const read = () => db.conn.query<{ rel_path: string }>('select rel_path from files')
+    assert.deepEqual((await read()).map(r => r.rel_path), ['A/legacy.flac'])
+    await db.conn.exec('update files set rel_path = ?', [local])
+    assert.equal((await scan(db)).unchanged, 1)
+    assert.equal((await adopt(db)).adopted, 0)
+    assert.equal((await whereAsset(db, id))[0]!.rel_path, 'A/legacy.flac')
+    assert.equal((await findAssets(db, 'A/legacy.flac'))[0]?.rel_path, 'A/legacy.flac')
+    await db.conn.exec("update files set state = 'trashed'")
+    const [target] = await listRoots(db)
+    await assert.rejects(recordDownload(db, {
+      platform: 'test', nativeId: 'other', title: 'other', kind: 'music',
+    }, { rootId: target!.id, relPath: 'A/legacy.flac', size: 4 }), { code: 'ASSET_HELD' })
+    assert.equal((await read()).length, 1)
+  } finally { await close() }
+})
+
 test('文件被移动+改名 → 自动纠回 rel_path 并记 moved 事件', async () => {
   const { db, root, close } = setup()
   try {
@@ -81,7 +103,7 @@ test('文件被移动+改名 → 自动纠回 rel_path 并记 moved 事件', asy
     assert.equal(files.length, 1)
     assert.equal(files[0]!.rel_path, 'B/renamed.flac')
     assert.equal(files[0]!.state, 'present')
-    assert.ok(files[0]!.abs_path.endsWith('B/renamed.flac'))
+    assert.equal(files[0]!.abs_path, path.join(root, 'B', 'renamed.flac'))
 
     const events = await assetEvents(db, id)
     assert.ok(events.some((e) => e.kind === 'moved'))

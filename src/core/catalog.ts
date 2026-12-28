@@ -1,10 +1,12 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { astraHome } from './paths.ts'
-import { configureBili } from './config.ts'
+import { configurePlugins } from './config.ts'
+import type { DomainEntry } from './domain.ts'
+import type { ConfigField } from './plugins/format.ts'
 import type { Command } from './command.ts'
 import type { Check } from './doctor.ts'
-import { domainNames, loadDomain, setAvailableDomains } from './domains-runtime.ts'
+import { domainNames, loadDomain, setAvailableDomains, setPluginDomains } from './domains-runtime.ts'
 import { management } from './plugins/commands.ts'
 import type { Host } from './plugins/runtime.ts'
 import { AstraError } from './errors.ts'
@@ -17,7 +19,11 @@ export interface Group {
   commands: Omit<Command, 'run'>[]
 }
 
-export async function createCatalog(hostVersion: string, groups: Group[], core: Command[], database: Command[]) {
+export async function createCatalog(hostVersion: string, groups: Group[], core: Command[], database: Command[], only?:string) {
+  if (existsSync(path.join(astraHome(),'external','bili-ext.json'))) {
+    const {externalCommands} = await import('./plugins/external.ts')
+    core = [...core, ...externalCommands()]
+  }
   const registered = new Set(domainNames())
   const legacy = new Map(groups.filter(g => registered.has(g.name)).map(g => [g.name, g]))
   const host: Host = {
@@ -25,22 +31,33 @@ export async function createCatalog(hostVersion: string, groups: Group[], core: 
     legacy: [...legacy.keys()],
     legacyCommands: new Map([...legacy.values()].filter(g => g.replaceable)
       .map(g => [g.name, g.commands.filter(c => !c.hidden).map(c => c.name)])),
-    reserved: [...core, ...database].map(c => c.name.split(' ')[0]!).concat('plugin','auth','schedule'),
-    replaceable: groups.filter(g => g.replaceable).map(g => g.name),
+    reserved: [...core, ...database].map(c => c.name.split(' ')[0]!).concat('plugin','auth','schedule','bili-ext'),
+    replaceable: [...legacy.values()].filter(g => g.replaceable).map(g => g.name),
   }
   const file = path.join(process.env.ASTRA_PLUGIN_HOME || path.join(astraHome(), 'plugins'), 'registry.sqlite')
   const disabled = new Set<string>()
   const diagnostics: Check[] = []
+  const plugins: DomainEntry[] = []
+  const fields: ConfigField[] = []
   let independent: Command[] = []
-  if (existsSync(file)) {
+  if (only!=='auth' && existsSync(file)) {
     // 注册库损坏时保留核心诊断能力，不能复活已被用户停用的旧实现。
     const { snapshot } = await import('./plugins/state.ts')
-    const { pluginCommands, inspect } = await import('./plugins/runtime.ts')
+    const { pluginCommands, inspectCatalog } = await import('./plugins/runtime.ts')
     try {
       const current = snapshot()
       for (const id of current.body.retired) if (host.replaceable.includes(id)) disabled.add(id)
-      const inspection = inspect(current.body, host)
+      const inspection = await inspectCatalog(current, host, only)
       independent = pluginCommands(current, host, inspection)
+      for (const pin of current.body.packages) {
+        const info = inspection.metadata.get(pin.id)
+        if (!pin.enabled || inspection.blocked.has(pin.id) || !info?.manifest.hooks.includes('domain')) continue
+        fields.push(...(info.manifest.config ?? []))
+        plugins.push({ name: pin.id, async load() {
+          const { lifecycleDomain } = await import('./plugins/domain-runtime.ts')
+          return lifecycleDomain(current,pin.id,host.version)
+        }})
+      }
       for (const pin of current.body.packages) {
         const issue = inspection.blocked.get(pin.id)
         diagnostics.push({
@@ -69,7 +86,9 @@ export async function createCatalog(hostVersion: string, groups: Group[], core: 
       detail: '依赖缺失或循环：' + legacy.get(id)!.dependsOn.filter(dep => !available(dep)).join(', ') })
   }
   setAvailableDomains(new Set(active))
-  configureBili(independent.some(c => c.name.startsWith('bili ')))
+  setPluginDomains(plugins)
+  configurePlugins(new Set(independent.map(c => c.name.split(' ')[0]!)), fields,
+    host.legacy.every(name => name === 'auth' || name === 'schedule'))
 
   // DB / Lib 独立登记，裁剪领域后仍保持兼容档案中的相对顺序。
   const all: Command[] = [...core]

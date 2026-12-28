@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { renderTemplate, resolveInside } from '../src/core/template.ts'
-import { qualityName, mixinKey, signParams } from '../src/bili/sign.ts'
+import { qualityName, mixinKey, signParams } from './legacy/bili/sign.ts'
 
 const VARS = { uploader: '冰封.虾子', title: '【MV】保加利亚妖王AZIS视频合辑', part: 'Хоп', page: '1', bvid: 'BV17x411w7KC', quality: '360P', ext: 'mp4' }
 

@@ -24,6 +24,7 @@ import { clearSessions } from './core/sessions.ts'
 import { dbCommands } from './core/db/commands.ts'
 import { libCommands } from './core/db/lib-commands.ts'
 import { allowedPatterns, authorize, openAuth, resolveToken, scopeOf } from './core/auth.ts'
+import { writeOptions } from './core/plugins/readonly.ts'
 import { currentIdentity, readToken, setIdentity, setToken } from './core/identity.ts'
 import { checkHandoff, setRoute } from './core/dispatch.ts'
 import { setCommandRegistry } from './core/registry.ts'
@@ -32,11 +33,12 @@ import { domainRevision, loadAllDomains, setDomainEntries } from './core/domains
 import { createCatalog, type Group } from './core/catalog.ts'
 import { record as recordAudit } from './core/audit.ts'
 import { notify, notifyProviders } from './core/notify.ts'
-import { listJobs, statusLabel, getJob, cancelJob, resumeJob } from './core/jobs.ts'
+import { listJobs, statusLabel, getJob, cancelJob, resumeJob, abandonJob } from './core/jobs.ts'
 import { backup, listBackups, restore } from './core/backup.ts'
 import { listAudit, pruneAudit } from './core/audit.ts'
 
 declare const ASTRA_VERSION: string | undefined
+declare const ASTRA_CORE_ONLY: boolean | undefined
 
 /** 这些命令会读私有数据或落盘，读操作也要留痕（评审建议：不必每条 lib find 都记）。 */
 const SENSITIVE_AUDIT = new Set(['x.media', 'x.search', 'lib.where', 'lib.find', 'db.query', 'media.transcode'])
@@ -109,7 +111,7 @@ const configCmd: Command = {
   name: 'config',
   summary: '查看 / 修改配置',
   usage: 'astra config [get <key> | set <key> <value> | unset <key>]',
-  notes: CONFIG_KEYS.map((k) => `${k.key}：${k.description}`),
+  get notes() { return CONFIG_KEYS.map((k) => `${k.key}：${k.description}`) },
   maxArgs: 3,
   async run({ positionals }) {
     const [action, key, value] = positionals
@@ -419,6 +421,27 @@ const auditCmd: Command = {
 /** core 自带的顶层命令：不属于任何领域，总是在。 */
 const CORE_COMMANDS: Command[] = [
   {
+    name:'job legacy',summary:'核验历史任务的原版执行器，确认后仅用原版本恢复该任务',
+    usage:'astra job legacy <完整任务 ID> [--confirm <完整任务 ID>]',
+    minArgs:1,maxArgs:1,localOnly:true,
+    options:{confirm:{type:'string',description:'重复完整任务 ID，确认按旧版规则恢复执行'}},
+    async run({positionals:[id],values}) {
+      const {legacyJob} = await import('./core/plugins/legacy.ts')
+      return {data:await legacyJob(id!,values.confirm)}
+    },
+  },
+  {
+    name: 'job abandon', summary: '显式放弃已停止的可恢复任务，保留记录且无法再恢复',
+    usage: 'astra job abandon <id> --confirm <id>',
+    minArgs: 1, maxArgs: 1, localOnly: true,
+    options: {confirm:{type:'string',description:'再次输入任务 id，确认放弃'}},
+    async run({positionals:[id],values}) {
+      if (!id || values.confirm!==id) throw new AstraError('INVALID_INPUT','请核对任务后用 --confirm 再次提供同一任务 id',{exitCode:2})
+      const job=await abandonJob(id)
+      return {data:{...job,statusLabel:statusLabel(job.status)}}
+    }
+  },
+  {
     name: 'mcp serve', summary: 'Serve Astra MCP over HTTPS', usage: 'astra mcp serve', maxArgs: 0,
     async run() {
       const { serve } = await import('./mcp.ts')
@@ -434,6 +457,7 @@ setPinnedEntry(import.meta.url)
 setRoute(route)
 
 let cached: ReturnType<typeof createCatalog> | undefined
+let only: string | undefined
 let revision = -1
 let groups: Group[] | undefined
 
@@ -444,12 +468,13 @@ function catalog(refresh = false) {
       : new URL('../.data/legacy.json', import.meta.url)
     groups ??= JSON.parse(readFileSync(url, 'utf8')) as Group[]
     revision = domainRevision
-    cached = createCatalog(version(), groups, CORE_COMMANDS, [...dbCommands, ...libCommands])
+    cached = createCatalog(version(), groups, CORE_COMMANDS, [...dbCommands, ...libCommands], only)
   }
   return cached
 }
 
 async function allCommands(): Promise<Command[]> {
+  if(only){ only=undefined;cached=undefined }
   return (await catalog()).all
 }
 
@@ -507,7 +532,7 @@ export async function groupCommands(arg: string): Promise<string[]> {
   return (await commandsFor(arg)).filter((c) => !c.hidden && c.name.startsWith(`${arg} `)).map((c) => c.name)
 }
 
-async function main(): Promise<number> {
+export async function main(): Promise<number> {
   // 在打开任何文件、数据库之前：root 启动时切成 ASTRA_HOME 的属主（见 core/privileges.ts）
   dropRootPrivileges(astraHome())
   const argv = process.argv.slice(2)
@@ -516,6 +541,11 @@ async function main(): Promise<number> {
   const args = argv.filter((a) => a !== '--pretty' && a !== '--json' && a !== '--table')
   if (args.length === 0 || args[0] === '--help' || args[0] === '-h') args.splice(0, args.length, 'help')
   if (args[0] === '--version' || args[0] === '-v') args.splice(0, args.length, 'version')
+  // 独立 CLI 进程可以按首词检索。MCP、调度、诊断和跨域操作始终使用全量清单。
+  if (typeof ASTRA_CORE_ONLY!=='undefined' && ASTRA_CORE_ONLY && args[0] &&
+     ((args[0]==='auth' && ['whoami','owner-token'].includes(args[1]??'')) ||
+      !['help','version','auth','mcp','schedule','plugin','doctor','login','db','lib','config','backup','audit','notify','job','jobs'].includes(args[0])))
+    only=args[0]
   // `astra music get --help` → 该命令的说明
   const wantsHelp = args.includes('--help') || args.includes('-h')
   const bare = args.filter((a) => a !== '--help' && a !== '-h')
@@ -609,6 +639,7 @@ async function main(): Promise<number> {
           if (
             principal.kind !== 'service' ||
             !routed.command.provider.serviceRead ||
+            Object.keys(parsed.values).some(k=>writeOptions.has(k) && parsed.values[k] !== undefined && parsed.values[k] !== false) ||
             !(await allowedPatterns(auth, principal)).includes(scope)
           )
             throw new AstraError('FORBIDDEN', '插件只向已批准的服务账号开放精确授权的命令', { exitCode: 3 })

@@ -1,7 +1,7 @@
 /** Astra 插件 SDK v1。运行时只使用宿主传入的服务，无宿主私有依赖。 */
 import type { ParseArgsConfig } from 'node:util'
 
-export const SDK_VERSION = '1.1.0'
+export const SDK_VERSION = '1.2.0'
 export const API_VERSION = 1
 type ExitCode = 1 | 2 | 3 | 4 | 5 | 130
 export type OptionSpec = NonNullable<ParseArgsConfig['options']>[string] & { description: string; valueName?: string }
@@ -35,6 +35,17 @@ export interface PluginContext extends CommandContext {
 }
 export type Handler = (ctx: PluginContext) => Promise<CommandResult>
 export type PluginCommand = CommandSpec & { run: Handler }
+/** 仅供受审核的原生域使用。工厂在调用时接收宿主服务和已经解析的依赖接口。 */
+export interface DomainPlugin<Services, Module, API = unknown> {
+  domain(services: Services, dependencies: Readonly<Record<string, unknown>>): {
+    domain: Module
+    api?: API
+  }
+}
+export interface PluginDependencies {
+  dependencies: Record<string, string>
+  optionalDependencies?: Record<string, string>
+}
 export type PluginV1 = {
   handlers: Record<string, Handler>
   library?: import('./services.ts').Extension

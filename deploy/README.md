@@ -9,14 +9,12 @@
               └── OpenAI 兼容 ──▶ workbuddy2api:7863（同机容器，按容器名直连）
 ```
 
-astra 是 `dist/` 目录（入口桩 `astra.mjs` + `releases/<版本>/`），Hermes 官方镜像自带 Node（≥ 24，2026-10 lock 里是 v26.7），
-所以 astra 跑在 Hermes 容器里，不另起服务，也不依赖 NAS 上别的服务（模型除外）。
-
+Astra 2.0 使用已签名的独立宿主和按需安装的业务包。需要 Node.js 24 以上，媒体功能另需 FFmpeg。[发行指南](../docs/release-assets.md)介绍完整包、旧入口与任务保留、共享执行节点和回退。程序与数据目录按原路径持久化，核心升级后核对服务授权与 MCP 进程。
 ## 目录
 
 ```
 <部署根>/astra/
-├── bin/astra.mjs            # npm run build 的入口桩
+├── bin/astra.mjs            # 验签和预检后原子切换的入口桩
 ├── bin/releases/<版本>/     # 真入口与按领域切的块
 ├── bin/astra                # 包装脚本：exec node /opt/astra/bin/astra.mjs "$@"
 ├── skills/astra-music/SKILL.md
@@ -95,10 +93,10 @@ Steam 的域名在国内多数不通，astra 靠 mihomo 走代理访问。这条
      建议再加 `contact:user.id:readonly`、`admin:app.info:readonly`
    - 事件与回调 → 连接方式选**长连接**；事件订阅 `im.message.receive_v1`；回调配置里加 `card.action.trigger`
    - 版本管理 → 发布
-2. **放文件**：按上面目录放好；`data/.env` 填 `OPENAI_API_KEY`（WorkBuddy2API 的 api_key）和飞书三项
+2. 按[部署手册](部署手册.md)安装已验签的宿主。另在 Hermes 自己的配置中提供模型与飞书参数，认证文件不进入插件包。
 3. **权限**：`HERMES_UID/GID` 要对 `hermes/data`、`astra/home`、`<音乐目录>/astra` 可写
 4. **起容器**：`docker compose up -d`（在 `<部署根>/hermes`）
-5. **导入音源**（进容器执行一次。注意用 `sh -c` 而不是 `bash -lc`，登录 shell 会覆盖 PATH）：
+5. 先核对 `astra plugin doctor` 和 `astra help music`。按需安装 `music` 并启用后再导入自行管理的音源。
    ```sh
    docker exec hermes astra music source add /opt/astra/home/import/qdy.js --id qdy
    docker exec hermes astra doctor

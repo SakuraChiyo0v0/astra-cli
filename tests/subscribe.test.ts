@@ -11,14 +11,14 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-let sub: typeof import('../src/music/subscribe.ts')
-let lib: typeof import('../src/music/library.ts')
+let sub: typeof import('./legacy/music/subscribe.ts')
+let lib: typeof import('./legacy/music/library.ts')
 
 before(async () => {
   process.env.ASTRA_HOME = mkdtempSync(path.join(tmpdir(), 'astra-sub-'))
   process.env.ASTRA_MUSIC_DIR = path.join(process.env.ASTRA_HOME, 'music')
-  sub = await import('../src/music/subscribe.ts')
-  lib = await import('../src/music/library.ts')
+  sub = await import('./legacy/music/subscribe.ts')
+  lib = await import('./legacy/music/library.ts')
 })
 
 test('订阅：第一次只记基线，不下载', async () => {

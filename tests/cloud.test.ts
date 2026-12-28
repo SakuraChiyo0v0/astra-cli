@@ -6,9 +6,9 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { baseName, joinPath, normalizePath, parentPath } from '../src/cloud/types.ts'
-import { maskSecret } from '../src/cloud/auth-store.ts'
-import { cloudCommands } from '../src/cloud/commands.ts'
+import { baseName, joinPath, normalizePath, parentPath } from './legacy/cloud/types.ts'
+import { maskSecret } from './legacy/cloud/auth-store.ts'
+import { cloudCommands } from './legacy/cloud/commands.ts'
 
 test('normalizePath 合并斜杠、去尾斜杠', () => {
   assert.equal(normalizePath('/'), '/')

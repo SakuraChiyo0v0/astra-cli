@@ -1,3 +1,4 @@
+import { writeOptions } from './plugins/readonly.ts'
 import { describeCommand, type Command } from './command.ts'
 import { scopeOf, matchScope } from './auth.ts'
 
@@ -70,6 +71,10 @@ export function discover(pool: Command[], query = '', offset = 0, full = false) 
   const q = query.trim().toLowerCase()
   if (!q) return { domains: [...new Set(pool.map((c) => c.name.split(' ')[0]))], count: pool.length }
   const exact = pool.find((c) => c.name === q)
+  if (exact && full && exact.provider) return describeCommand({
+    ...exact, options:Object.fromEntries(Object.entries(exact.options??{}).filter(([key])=>!writeOptions.has(key))),
+    usage:exact.usage.split(' [--')[0]!,notes:undefined,
+  })
   if (exact && full) return describeCommand(exact)
   if (exact)
     return describeCommand({
@@ -89,6 +94,7 @@ export function discover(pool: Command[], query = '', offset = 0, full = false) 
   }
 }
 export function validateArgs(c: Command, args: string[], full = false) {
+  if(c.provider && args.some(a=>a.startsWith('--') && writeOptions.has(a.slice(2).split('=')[0]!))) return false
   if (c.name.startsWith('github ') && args.some(a => a.split('=')[0] === '--notify')) return false
   // In CLI mode parseCommandArgs is authoritative. Never let a global flag
   // cause the CLI to dispatch a different command than the checked route.

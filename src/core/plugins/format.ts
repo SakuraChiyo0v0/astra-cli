@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { constants, lstatSync, readFileSync, realpathSync, type Stats } from 'node:fs'
+import { open } from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
 import semver from 'semver'
@@ -23,39 +24,75 @@ export const indexSchema = z.object({
 }).strict()
 export type Ref = z.infer<typeof refSchema>
 const nativeCapabilities = ['http', 'session', 'config', 'media', 'storage', 'jobs', 'notify'] as const
+// 原生域持有与宿主相同的系统权限。扩充名单必须经过宿主代码评审。
+export const trustedDomains = new Set(['music', 'media', 'epic', 'steam', 'vr', 'model', 'quark', 'cloud', 'pixiv', 'jm', 'douyin', 'lol', 'heybox', 'hupu', 'llm', 'device', 'x', 'novel', 'comic', 'archive', 'mail', 'weather', 'xianyu', 'booth', 'github'])
+const hiddenEntrypoints = new Set([
+  'steam _login-worker', 'steam _idle-worker', 'douyin fav',
+  'music _worker', 'novel _worker', 'comic _worker', 'jm _worker',
+])
+const configFields = z.array(z.object({
+  key: z.string().regex(/^[a-z][a-z0-9-]{0,47}\.[a-zA-Z][a-zA-Z0-9.-]{0,63}$/),
+  default: z.string().max(2048), description: z.string().min(1).max(2048),
+  choices: z.array(z.string().min(1).max(128)).nonempty().max(64).optional(),
+  rule: z.enum(['absolute','directoryName','epub']).optional(),
+}).strict()).nonempty().max(64)
+export type ConfigField = z.infer<typeof configFields>[number]
 export const manifestSchema = z.object({
   schemaVersion: z.literal(1), apiVersion: z.literal(1),
   id, version, kind: z.literal('native'),
   requires: requirements,
   entry: z.literal('dist/index.mjs'), commands: z.literal('commands.json'),
-  capabilities: z.array(z.enum(nativeCapabilities)).max(7).refine(v => new Set(v).size === v.length),
+  capabilities: z.array(z.enum([...nativeCapabilities, 'domain'])).max(7).refine(v => new Set(v).size === v.length),
   dependencies: z.record(id, range).refine(v => Object.keys(v).length <= 32),
-  hooks: z.array(z.literal('worker')).max(1),
+  config: configFields.optional(),
+  optionalDependencies: z.record(id, range).refine(v => Object.keys(v).length <= 32).optional(),
+  hooks: z.array(z.enum(['worker','domain'])).max(1),
   exports: z.array(z.string().regex(/^[a-z][A-Za-z0-9_]{0,63}$/)).nonempty().max(32)
     .refine(v => new Set(v).size === v.length).optional(),
 }).strict()
 export type Manifest = z.infer<typeof manifestSchema>
 const text = z.string().min(1).max(2048).regex(/^[^\u0000-\u001f\u007f]+$/)
 const option = z.object({
-  type: z.enum(['string', 'boolean']), description: text, valueName: text.optional(),
+  type: z.enum(['string', 'boolean']), description: text, valueName: z.union([text,z.literal('')]).optional(),
   short: z.string().regex(/^[A-Za-z0-9]$/).optional(), multiple: z.boolean().optional(),
   default: z.union([z.string(), z.boolean(), z.array(z.string()), z.array(z.boolean())]).optional(),
 }).strict().refine(o => {
+  if (o.valueName === '' && o.type !== 'boolean') return false
   if (o.default === undefined) return true
   if (Array.isArray(o.default)) return o.multiple && o.default.every(v => typeof v === o.type)
   return !o.multiple && typeof o.default === o.type
 })
 const count = z.number().int().min(0).max(512)
-export const commandsSchema = z.array(z.object({
-  path: z.array(id).max(10), handler: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,79}$/),
+const domainDescriptor = z.object({
+  path: z.array(z.union([id,z.enum(['_worker','_login-worker','_idle-worker'])])).max(10), handler: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,79}$/),
   summary: text, usage: text, notes: z.array(text).optional(), options: z.record(id, option),
   minArgs: count.optional(), maxArgs: count.optional(),
-}).strict()).max(256)
-export type Descriptors = z.infer<typeof commandsSchema>
+  hidden: z.boolean().optional(), localOnly: z.boolean().optional(),
+ }).strict()
+export const domainCommandsSchema = z.array(domainDescriptor).max(256)
+export const commandsSchema = z.array(domainDescriptor.omit({hidden:true,localOnly:true}).extend({
+  path:z.array(id).max(10), options:z.record(id,option.refine(o=>o.valueName !== '')),
+})).max(256)
+export type Descriptors = z.infer<typeof domainCommandsSchema>
 export function validateCommands(name: string, cmds: Descriptors, manifest?: Manifest) {
   if (!cmds.length && !manifest?.exports?.length) integrity('空插件必须声明库接口')
+  const isDomain = manifest?.hooks.includes('domain') === true
   if (manifest) {
-    if (name === 'bili') {
+    if (manifest.id !== name || manifest.dependencies[name] || manifest.optionalDependencies?.[name])
+      integrity('清单标识无效或出现自依赖')
+    if (!isDomain && (manifest.config || manifest.optionalDependencies || manifest.capabilities.includes('domain')))
+      integrity('普通插件不支持原生域声明')
+    if (isDomain) {
+      if (manifest.config?.some(field => !field.key.startsWith(name + '.') ||
+            (field.choices && (field.rule || !field.choices.includes(field.default)))) ||
+          new Set(manifest.config?.map(field => field.key)).size !== (manifest.config?.length ?? 0))
+        integrity('配置字段与命名空间或默认值不一致')
+      if (!trustedDomains.has(name) || manifest.exports || manifest.capabilities.length !== 1 ||
+          !manifest.capabilities.includes('domain') ||
+          Object.keys(manifest.optionalDependencies ?? {}).some(k=>k in manifest.dependencies) ||
+          Object.keys({...manifest.dependencies,...manifest.optionalDependencies}).some(k=>!trustedDomains.has(k)))
+        integrity('未审核的原生域或依赖声明')
+    } else if (name === 'bili') {
       if (
         manifest.exports ||
         !manifest.hooks.includes('worker') ||
@@ -86,7 +123,13 @@ export function validateCommands(name: string, cmds: Descriptors, manifest?: Man
     if (
       paths.has(full) ||
       handlers.has(c.handler) ||
-      !c.usage.startsWith('astra ' + full) ||
+      (!isDomain && (c.hidden !== undefined || c.localOnly !== undefined)) ||
+      (!isDomain && Object.values(c.options).some(o => o.valueName === '')) ||
+      (isDomain && (c.handler !== 'run'+paths.size || Boolean(c.hidden) !== hiddenEntrypoints.has(full))) ||
+      (c.path.some(p => p.startsWith('_')) && !c.hidden) ||
+      !(c.usage.startsWith('astra ' + full) ||
+        (isDomain && name === 'mail' && c.usage.startsWith(full)) ||
+        (isDomain && full === 'douyin fav' && c.usage.startsWith('astra douyin likes'))) ||
       (c.minArgs ?? 0) > (c.maxArgs ?? 512) ||
       new Set(short).size !== short.length ||
       short.includes('h') ||
@@ -109,20 +152,56 @@ export function decode<T extends z.ZodTypeAny>(input: Buffer | string, schema: T
   }
 }
 
+function regular(stat: Stats, limit: number) {
+  if (!stat.isFile() || !stat.size || stat.size > limit || stat.nlink !== 1)
+    integrity('文件类型或体积不符合限制')
+  return stat
+}
+
 export function readLocal(file: string, limit: number): Buffer {
-  const stat = lstatSync(file)
-  if (!stat.isFile() || stat.size > limit || stat.nlink !== 1) integrity('文件类型或体积不符合限制')
+  const stat = regular(lstatSync(file), limit)
   const data = readFileSync(file)
-  if (data.byteLength > limit) integrity('超出包大小限制')
+  if (data.byteLength !== stat.size) integrity('插件文件长度已改变')
   return data
+}
+
+// 全量清单并发读取，按首次核验的长度分配，避免文件增长导致无限读取。
+export async function readLocalAsync(file: string, limit: number): Promise<Buffer> {
+  const stat = regular(lstatSync(file), limit)
+  const fd = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const opened = regular(await fd.stat(), limit)
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== stat.size)
+      integrity('插件文件在打开时已改变')
+    const data = Buffer.allocUnsafe(stat.size + 1)
+    let offset = 0
+    while (offset < stat.size) {
+      const { bytesRead } = await fd.read(data, offset, data.length - offset, offset)
+      if (!bytesRead) integrity('插件文件读取不完整')
+      offset += bytesRead
+    }
+    if (offset !== stat.size) integrity('插件文件长度已改变')
+    return data.subarray(0, offset)
+  } finally {
+    await fd.close()
+  }
 }
 
 /** root 由本机管理员指定。拒绝包目录里的链接、目录联接或重定向。 */
 export function inside(root: string, ...parts: string[]) {
-  const base = realpathSync(root)
-  const dest = path.resolve(base, ...parts)
-  if (path.relative(base, dest).startsWith('..') || realpathSync(dest) !== dest) integrity('插件路径越界或包含链接')
-  return dest
+  return resolveInside(root)(...parts)
+}
+
+/** 只在单次扫描内复用可信根目录，每个包仍需独立解析最终路径。 */
+export function resolveInside(root: string) {
+  const base = realpathSync.native(root)
+  return (...parts: string[]) => {
+    const dest = path.resolve(base, ...parts)
+    const relative = path.relative(base, dest)
+    if (path.isAbsolute(relative) || relative.startsWith('..') || realpathSync.native(dest) !== dest)
+      integrity('插件路径越界或包含链接')
+    return dest
+  }
 }
 export function compatible(manifest: Pick<Manifest,'requires'>, host: string) {
   return semver.satisfies(host, manifest.requires.astra) && semver.satisfies(process.versions.node, manifest.requires.node)

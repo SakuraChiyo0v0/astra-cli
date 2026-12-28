@@ -15,6 +15,7 @@ const ref = {
   sha256: hash('package'),
   bytes: 200,
   commandsSha256: hash('commands'),
+  files: [hash('manifest'), hash('commands'), hash('entry')],
   requires: { astra: '>=0.91', node: '>=24' },
   sdk: '^1.0.0',
   platforms: ['linux', 'win32', 'darwin'],
@@ -55,6 +56,9 @@ test('官方索引验签拒绝换钥、内容被改、过期和错误来源', ()
   assert.throws(() => verifyIndex(signed, issuer, now + 86400000), { code: 'PLUGIN_INDEX_EXPIRED' })
   assert.throws(() => verifyIndex(signed, issuer, now - 600000), { code: 'PLUGIN_INDEX_EXPIRED' })
   assert.throws(() => verified({ ...draft, packages: [ref, ref] }), { code: 'PLUGIN_INTEGRITY' })
+  assert.throws(() => verified({ ...draft, packages: [{ ...ref, files: undefined }] }), {
+    code: 'PLUGIN_INTEGRITY',
+  })
   assert.throws(() => verified({ ...draft, packages: [{ ...ref, url: 'https://example.org/other' }] }), {
     code: 'PLUGIN_INTEGRITY',
   })

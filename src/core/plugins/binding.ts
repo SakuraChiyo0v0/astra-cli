@@ -3,7 +3,7 @@ import { authorize, resolveToken, scopeOf, allowedPatterns } from '../auth.ts'
 import { openDatabase } from '../db/index.ts'
 import { currentIdentity, currentToken } from '../identity.ts'
 import { AstraError } from '../errors.ts'
-import { instanceId } from '../paths.ts'
+import { instanceId, requireExecutionNode } from '../paths.ts'
 import type { JobView } from '../jobs.ts'
 import { snapshot, snapshotAt, serviceKey, serviceCommands } from './state.ts'
 import { checkPin } from './registry.ts'
@@ -16,6 +16,7 @@ export function resumeBlocked(message: string): never {
   throw new AstraError('PLUGIN_RESUME_BLOCKED', message, { exitCode: 3 })
 }
 export function binding(bundle: Bundle, command: string) {
+  requireExecutionNode()
   const { id, name, kind, tokenId } = currentIdentity()
   if (kind !== 'owner' || !tokenId || !creators.has(command)) forbidden()
   const session = biliView()

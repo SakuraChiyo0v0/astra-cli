@@ -9,14 +9,14 @@ import path from 'node:path'
 
 process.env.ASTRA_HOME = mkdtempSync(path.join(tmpdir(), 'astra-comic-'))
 
-const { commandGroup, groupCommands } = await import('../src/main.ts')
-const { parseRange, pickGroup } = await import('../src/comic/commands.ts')
-const { completePages, writeCbz } = await import('../src/comic/jobs.ts')
-const { chapterDirName } = await import('../src/comic/paths.ts')
-const { matchRef, rankHits } = await import('../src/comic/registry.ts')
-const { groupChapters, komiic } = await import('../src/comic/sources/komiic.ts')
-const { copymanga, groupLabel, hiRes, orderPages, signature } = await import('../src/comic/sources/copymanga.ts')
-const { imageExt } = await import('../src/comic/fetch.ts')
+const { commandGroup, groupCommands } = await import('./fixtures/compat-host.ts')
+const { parseRange, pickGroup } = await import('./legacy/comic/commands.ts')
+const { completePages, writeCbz } = await import('./legacy/comic/jobs.ts')
+const { chapterDirName } = await import('./legacy/comic/paths.ts')
+const { matchRef, rankHits } = await import('./legacy/comic/registry.ts')
+const { groupChapters, komiic } = await import('./legacy/comic/sources/komiic.ts')
+const { copymanga, groupLabel, hiRes, orderPages, signature } = await import('./legacy/comic/sources/copymanga.ts')
+const { imageExt } = await import('./legacy/comic/fetch.ts')
 
 const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2000, 1)])
 

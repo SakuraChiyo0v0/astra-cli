@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
-import { ImapClient, imapDate } from '../src/mail/imap.ts'
+import { ImapClient, imapDate } from './legacy/mail/imap.ts'
 
 /** 把脚本化的响应按命令出现顺序回放。 */
 class FakeSocket extends EventEmitter {

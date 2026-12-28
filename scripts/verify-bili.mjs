@@ -30,7 +30,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 const [index, legacyPath, scratch] = process.argv.slice(2)
 if (!index) throw new Error('用法 node scripts/verify-bili.mjs <本地索引> [兼容版入口] [临时测试目录]')
 const core = resolve('.data/build/core/astra.mjs')
-const compat = resolve('dist/astra.mjs')
+const compat = resolve('.data/build/compat/astra.mjs')
 const legacy = resolve(legacyPath || compat)
 const fixture = new URL('../tests/fixtures/bili-offline.mjs', import.meta.url).href
 const root = mkdtempSync(join(scratch ?? tmpdir(), 'p4-'))

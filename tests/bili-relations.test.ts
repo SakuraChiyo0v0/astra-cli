@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { mapRelationUser, resolveGroup, type FollowGroup } from '../src/bili/relations.ts'
+import { mapRelationUser, resolveGroup, type FollowGroup } from './legacy/bili/relations.ts'
 
 test('mapRelationUser 拍平正常条目', () => {
   const user = mapRelationUser({ mid: 3493079625500884, uname: 'AmeChan', sign: '签名' }, 0)

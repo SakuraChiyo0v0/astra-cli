@@ -16,7 +16,7 @@ import { addRoot, adopt, scan, stats } from '../src/core/db/library.ts'
 import type { Database } from '../src/core/db/index.ts'
 // 本子页身份是 jm 领域在 manifest 里声明的钩子（core 不 import 领域）。
 // 生产时 main 把领域登记表交给 domains-runtime，认领前由 library 收集；这里照做一遍
-import { DOMAINS } from '../src/domains.ts'
+import { DOMAINS } from './fixtures/compat-domains.ts'
 import { setDomainEntries } from '../src/core/domains-runtime.ts'
 setDomainEntries(DOMAINS)
 

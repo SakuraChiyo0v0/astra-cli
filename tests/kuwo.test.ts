@@ -3,8 +3,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { bareKuwoTitle, matchKuwo, type KuwoHit } from '../src/music/kuwo.ts'
-import type { Track } from '../src/music/netease.ts'
+import { bareKuwoTitle, matchKuwo, type KuwoHit } from './legacy/music/kuwo.ts'
+import type { Track } from './legacy/music/netease.ts'
 
 const track = (over: Partial<Track>): Track => ({
   id: '1', title: '', artists: [], album: null, albumId: null, durationMs: null, coverUrl: null,

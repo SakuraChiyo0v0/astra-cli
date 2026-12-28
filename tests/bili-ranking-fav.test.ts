@@ -6,8 +6,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mapRank, parseRid, RID_MAP } from '../src/bili/ranking.ts'
-import { csrfFromCookie } from '../src/bili/favorites.ts'
+import { mapRank, parseRid, RID_MAP } from './legacy/bili/ranking.ts'
+import { csrfFromCookie } from './legacy/bili/favorites.ts'
 
 test('分区名 → rid：常用分区都能认', () => {
   assert.equal(parseRid('全站'), 0)

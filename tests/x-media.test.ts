@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveTarget, safeName } from '../src/x/media.ts'
+import { resolveTarget, safeName } from './legacy/x/media.ts'
 
 test('账号 → 该号媒体页', () => {
   assert.deepEqual(resolveTarget('ArknightsStaff'), {

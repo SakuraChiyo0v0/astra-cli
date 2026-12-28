@@ -39,3 +39,7 @@ astra-命令树*.html
 astra-命令树*.svg
 astra-命令树*.png
 scripts/gen-tree.mjs
+
+# 仅回归测试按需生成，源和补丁摘要由 prepare-compat.mjs 核对。
+/tests/legacy/
+/tests/.astra-compat-*/

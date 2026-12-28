@@ -1,13 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { gunzipSync } from 'node:zlib'
 import { buffer } from 'node:stream/consumers'
 import { AstraError } from '../errors.ts'
-import { compatible, decode, commandsSchema, manifestSchema, hash, inside, integrity, readLocal, validateCommands } from './format.ts'
+import {
+  compatible, decode, commandsSchema, domainCommandsSchema, manifestSchema, hash, inside,
+  integrity, readLocal, readLocalAsync, resolveInside, validateCommands,
+} from './format.ts'
 import type { Ref, Manifest, Descriptors } from './format.ts'
 import { locations, type Installed } from './state.ts'
-import { checkPin } from './registry.ts'
+import { checkPin, type SignedIndex } from './registry.ts'
+import { publishDirectory, storageError } from './storage.ts'
 
 const names = ['plugin.json','commands.json','dist/index.mjs'] as const
 const limits = [16_384, 524_288, 4_194_304]
@@ -21,7 +25,7 @@ function metadata(files: Contents, ref: Ref, host: string): PackageInfo {
   if (!compatible(manifest, host)) {
     throw new AstraError('PLUGIN_INCOMPATIBLE', `${ref.id} 不支持当前 Astra 或 Node 版本`, { exitCode: 3 })
   }
-  const commands = decode(files[1], commandsSchema, 'commands.json')
+  const commands = decode(files[1], manifest.hooks.includes('domain') ? domainCommandsSchema : commandsSchema, 'commands.json')
   validateCommands(ref.id, commands, manifest)
   return { manifest, commands }
 }
@@ -61,13 +65,18 @@ export function verifyEntry(source: Buffer, commands: Descriptors, manifest?: Ma
   const check = `
     import { readFileSync } from 'node:fs'
     const url = 'data:text/javascript;base64,' + readFileSync(0).toString('base64')
-    const { handlers, library = {}, worker } = (await import(url)).default
+    const entry = (await import(url)).default
+    if (typeof entry?.domain === 'function' && Object.keys(entry).length === 1) {
+      process.stdout.write(JSON.stringify('domain'))
+    } else {
+    const { handlers, library = {}, worker } = entry
     const names = Object.keys(handlers).sort()
     const exports = Object.keys(library).sort()
     if (names.every(key => typeof handlers[key] === 'function') &&
         exports.every(key => typeof library[key] === 'function') &&
         (worker === undefined || typeof worker === 'function'))
       process.stdout.write(JSON.stringify([names,exports,typeof worker === 'function']))
+    }
   `
   const verified = spawnSync(process.execPath, ['--permission', '--input-type=module', '-e', check], {
     env: {},
@@ -77,7 +86,7 @@ export function verifyEntry(source: Buffer, commands: Descriptors, manifest?: Ma
     windowsHide: true,
     encoding: 'utf8',
   })
-  const expected = [
+  const expected = manifest?.hooks.includes('domain') ? 'domain' : [
     commands.map((c) => c.handler).sort(),
     [...(manifest?.exports ?? [])].sort(),
     !!manifest?.hooks.includes('worker'),
@@ -87,27 +96,58 @@ export function verifyEntry(source: Buffer, commands: Descriptors, manifest?: Ma
   }
 }
 
-export function readInstalled(pin: Installed, host: string) {
-  checkPin(pin,host)
-  const { store } = locations()
+type Scan = { known: SignedIndex | undefined; store: string; resolve?: ReturnType<typeof resolveInside> }
+
+function packageDir(pin: Installed, host: string, scan?: Scan) {
+  checkPin(pin, host, scan)
+  const directory = scan
+    ? (scan.resolve ??= resolveInside(scan.store))(...dir(pin))
+    : inside(locations().store, ...dir(pin))
+  if (!lstatSync(path.join(directory, 'dist')).isDirectory()) integrity('插件入口目录无效')
+  return directory
+}
+
+function verifyFile(pin: Installed, index: number, bytes: Buffer) {
+  if (hash(bytes) !== pin.files[index]) integrity('插件文件被修改：' + names[index])
+  return bytes
+}
+
+function unreadable(pin: Installed, error: unknown): never {
+  if (error instanceof AstraError) throw error
+  return integrity(pin.id + ' 文件缺失或无法读取')
+}
+
+export function readInstalled(pin: Installed, host: string, scan?: Scan) {
   try {
-    const contents = names.map((name, i) => {
-      const bytes = readLocal(inside(store, ...dir(pin), name), limits[i]!)
-      if (hash(bytes) !== pin.files[i]) integrity('插件文件被修改：' + name)
-      return bytes
-    }) as Contents
+    const directory = packageDir(pin, host, scan)
+    const contents = names.map((name, i) =>
+      verifyFile(pin, i, readLocal(path.join(directory, name), limits[i]!)),
+    ) as Contents
     return { ...metadata(contents, pin, host), source: contents[2] }
-  } catch (e) {
-    if (e instanceof AstraError) throw e
-    return integrity(pin.id + ' 文件缺失或无法读取')
+  } catch (error) {
+    return unreadable(pin, error)
+  }
+}
+
+// 每个并发任务每次至多打开一个文件。清单只保留描述，执行前仍由加载器重读并验包。
+export async function scanInstalled(pin: Installed, host: string, scan: Scan): Promise<PackageInfo> {
+  try {
+    const directory = packageDir(pin, host, scan)
+    const contents: Buffer[] = []
+    for (const [i, name] of names.entries()) {
+      const data = await readLocalAsync(path.join(directory, name), limits[i]!)
+      contents.push(verifyFile(pin, i, data))
+    }
+    return metadata(contents as Contents, pin, host)
+  } catch (error) {
+    return unreadable(pin, error)
   }
 }
 
 export function stage(pkg: Candidate, host: string) {
   try { place(pkg, host) }
   catch (err) {
-    if (err instanceof AstraError) throw err
-    throw new AstraError('PLUGIN_STORAGE', '无法写入插件目录，请检查权限和可用空间')
+    throw storageError({ area: 'store', domain: pkg.pin.id }, err)
   }
 }
 
@@ -124,13 +164,10 @@ function place(pkg: Candidate, host: string) {
   }
   const dest = path.join(parent, pin.sha256)
   if (!existsSync(dest)) {
-    const tmp = mkdtempSync(path.join(parent, '.stage-'))
-    try {
+    publishDirectory({ area: 'store', domain: pin.id }, parent, dest, (tmp) => {
       mkdirSync(path.join(tmp, 'dist'))
       names.forEach((name,i) => writeFileSync(path.join(tmp, name), contents[i]!, { flag: 'wx', mode: 0o444, flush: true }))
-      try { renameSync(tmp, dest) }
-      catch (err) { if (!existsSync(dest)) throw err } // 另一安装进程可能已就位同一包
-    } finally { rmSync(tmp, { recursive: true, force: true }) }
+    })
   }
   readInstalled(pin, host)
 }

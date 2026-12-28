@@ -1,3 +1,6 @@
+import { retain, retainedJobs, retainedStatus, validatePrior } from './legacy.ts'
+import { approvalFor, publicReads, activeReads } from './access.ts'
+import { isJobDomain, pendingDomainJobs, protectDomainJobs } from './domain-jobs.ts'
 import { isDeepStrictEqual } from 'node:util'
 import semver from 'semver'
 import type { CommandContext } from '../command.ts'
@@ -56,8 +59,10 @@ async function candidate(index: Registry, ref: PluginRef, host: Host, signal: Ab
     const { pin, manifest } = item
     if (
       pin.files[1] !== ref.commandsSha256 ||
+      (ref.files && !isDeepStrictEqual(ref.files,pin.files)) ||
       !isDeepStrictEqual(ref.requires, manifest.requires) ||
       !isDeepStrictEqual(ref.dependencies, manifest.dependencies) ||
+      !isDeepStrictEqual(ref.optionalDependencies, manifest.optionalDependencies) ||
       !isDeepStrictEqual(ref.capabilities, manifest.capabilities)
     )
       integrity('包声明与签名索引不一致')
@@ -115,18 +120,20 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
   const index = placing ? await openIndex(values.offline, values['dry-run'] === true, ctx.signal) : undefined
   const { metadata, blocked } = inspect(body, host, index?.revoked)
   const pins = new Map(body.packages.map((p) => [p.id, p]))
+  const officialChannel = body.packages.some(p=>p.signedAtSequence) ? knownIndex()?.channel : undefined
   const show = (p: Installed) => ({
     id: p.id,
     version: p.version,
     sha256: p.sha256,
-    source: p.signedAtSequence ? 'preview' : 'local',
+    source: p.signedAtSequence ? officialChannel ?? 'official' : 'local',
     signedAtSequence: p.signedAtSequence,
     enabled: p.enabled,
     active: p.enabled && !blocked.has(p.id),
-    ...(p.id === 'bili' ? { serviceRead: !!body.biliService && body.biliService === serviceKey(body.packages) } : {}),
+    ...(p.id === 'bili' ? { serviceRead: !!body.biliService && body.biliService === serviceKey(body.packages) } :
+        publicReads(p.id,metadata.get(p.id)).length ? {serviceRead:activeReads(p.id,body,metadata).length>0}:{}),
     issue: blocked.get(p.id) ?? null,
   })
-  if (action === 'list') return { data: { generation, items: body.packages.map(show), retired: body.retired } }
+  if (action === 'list') return { data: { generation, items: body.packages.map(show), retired: body.retired, ...(body.retained?{retained:{version:body.retained.version,count:body.retained.records.length}}:{}) } }
   if (action === 'doctor') {
     if (arg && !pins.has(arg)) throw missing(arg)
     const items = body.packages
@@ -139,6 +146,7 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
             ? '先核对依赖版本和启用状态'
             : '核对包摘要、宿主版本和备份，必要时回退至可用的历史版本',
       }))
+    const domainJobs = Object.fromEntries(await Promise.all(items.filter(p=>isJobDomain(p.id)).map(async ({id})=>[id,await pendingDomainJobs(id)] as const)))
     const bili = items.find((i) => i.id === 'bili')
     const jobs = bili ? await (await import('./pending.ts')).pendingBili() : undefined
     if (bili && !bili.issue && bili.enabled && !(await (await import('./bili-storage.ts')).biliSchemaHealth())) {
@@ -146,7 +154,13 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       bili.hint = '请核对状态库、迁移版本和备份'
       bili.active = false
     }
-    return { data: { generation, healthy: items.every((i) => !i.issue), items, ...(jobs ? { jobs } : {}) } }
+    const retained = body.retained ? retainedStatus(body.retained) : undefined
+    const unmatched = Object.entries({ ...domainJobs, bili: jobs ?? [] }).reduce(
+      (total, [id, pending]) => total + retainedJobs(id, pending, body.retained).length, 0)
+    return { data: { generation, healthy: items.every((i) => !i.issue) && (!retained || retained.available),
+      items, domainJobs, retained: retained && { ...retained, unmatched }, ...(jobs ? { jobs } : {}),
+      ...(values.migration ? { migration: await (await import('./transition.ts')).migrationState() } : {}),
+    } }
   }
   if (action === 'info') {
     const pin = pins.get(arg)
@@ -184,10 +198,10 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       if (trail.includes(id)) throw conflict('循环依赖：' + [...trail, id].join(' → '))
       if (trail.length >= 32 || next.size > 256) throw conflict('插件数量或依赖深度超限')
       const old = next.get(id)
-      if (old?.signedAtSequence && index.source !== 'preview')
+      if (old?.signedAtSequence && index.source === 'local')
         throw conflict(id + ' 已锁定官方来源，不允许改用本地包更新')
       if (!explicit && old) {
-        if (Boolean(old.signedAtSequence) !== (index.source === 'preview')) throw conflict(id + ' 依赖来源不一致')
+        if (Boolean(old.signedAtSequence) !== (index.source !== 'local')) throw conflict(id + ' 依赖来源不一致')
         if (index.revoked.includes(old.sha256)) revoked()
         if (!old.enabled || !semver.satisfies(old.version, range))
           throw conflict(`${id} 已禁用或不满足依赖 ${range}`)
@@ -228,7 +242,7 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
         if (semver.lt(pin.version, old.version)) throw conflict('降级请使用 rollback')
         pin.enabled = old.enabled
         if (old.signedAtSequence && old.sha256 === pin.sha256) pin.signedAtSequence = old.signedAtSequence
-        if (!old.signedAtSequence && pin.signedAtSequence) needsApproval.push(id + ' 从本地包切换到官方预览源')
+        if (!old.signedAtSequence && pin.signedAtSequence) needsApproval.push(id + ' 从本地包切换到官方签名源')
         const prior = metadata.get(id)?.manifest.capabilities ?? signedCapabilities(old)
         for (const cap of manifest.capabilities) if (!prior.includes(cap)) needsApproval.push(id + ' 新增 ' + cap)
       } else if (explicit && values.disabled) pin.enabled = false
@@ -236,14 +250,15 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       nextMeta.set(id, item)
       issues.delete(id)
       changes.set(id, item)
-      if (pin.enabled || id === 'bili') {
+      if (manifest.hooks.includes('domain') && pin.sha256 !== old?.sha256) needsApproval.push(id+' 为受信原生域，代码以宿主进程权限访问本机和网络')
+      if (pin.enabled || id === 'bili' || manifest.hooks.includes('domain')) {
         for (const [dep, spec] of Object.entries(manifest.dependencies))
           await add(dep, spec, [...trail, id], false)
       }
     }
     for (const value of wanted) {
       const { id, v } = target(value, true)
-      if (preset && pins.has(id)) continue
+      if (preset && (pins.has(id) || changes.has(id))) continue
       await add(id, v ?? '*', [], true)
     }
   } else {
@@ -277,6 +292,16 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
     } else throw invalidInput('未知操作')
   }
 
+  const jobChanges = [...new Set([...pins.keys(),...next.keys()])].filter(id=>isJobDomain(id) && !isDeepStrictEqual(pins.get(id),next.get(id)))
+  const domainJobs = Object.fromEntries(await Promise.all(jobChanges.map(async id=>[id,await pendingDomainJobs(id)] as const)))
+  async function checkPending(fresh:boolean) {
+    for(const id of jobChanges) {
+      const before=pins.get(id),after=next.get(id)
+      const removing = !!before && (!after || (id==='steam' && !after.enabled))
+      const replacing = !before && !!after
+      if (removing || replacing) protectDomainJobs(id, retainedJobs(id,fresh?await pendingDomainJobs(id):domainJobs[id]!,result.retained), removing, replacing)
+    }
+  }
   const provider = next.get('bili')
   const library = next.get('bili-media')
   const removing = pins.has('bili') && !provider
@@ -286,18 +311,39 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
   const pending = affectsBili ? await (await import('./pending.ts')).pendingBili() : undefined
   // 在精简宿主安装后改用兼容宿主，也不能回落到内置 B 站处理器。
   if (provider) retired.add('bili')
+  for (const id of next.keys()) if (nextMeta.get(id)?.manifest.hooks.includes('domain')) retired.add(id)
   const result: Body = { packages: [...next.values()], retired: [...retired] }
+  if(values['retain-legacy']!==undefined) {
+    if(action!=='install' || values.preset!=='full' || generation!==0 || values.disabled || host.legacy.some(id=>!['auth','schedule'].includes(id)))
+      throw invalidInput('保留旧执行器仅供精简宿主首次迁移 --preset full')
+    result.retained=retain(values['retain-legacy'],{...domainJobs,bili:pending??[]})
+    needsApproval.push('已验证旧版 0.93.0，保留原执行器和 '+result.retained.records.length+' 条已停止的旧任务，不自动恢复')
+  } else if (body.retained) result.retained=body.retained
   const key = serviceKey(result.packages)
   const changedProvider =
     provider &&
     (provider.sha256 !== pins.get('bili')?.sha256 || library?.sha256 !== pins.get('bili-media')?.sha256)
   if (changedProvider) needsApproval.push('允许 bili 和依赖使用凭据代理、媒体、归档、任务与通知')
   const policy = values['service-read']
-  if (policy !== undefined && (!['allow', 'deny'].includes(String(policy)) || !changes.has('bili') || !key))
-    throw invalidInput('--service-read 需要安装或更新含依赖的 bili，取值 allow 或 deny')
-  if (key && (policy === 'allow' || (policy !== 'deny' && key === body.biliService))) result.biliService = key
+  const requested = [...changes.keys()].filter(id=>publicReads(id,nextMeta.get(id)).length>0)
+  const appliesBili = changes.has('bili') && !!key
+  if (policy !== undefined && (!['allow','deny'].includes(String(policy)) || (!appliesBili && !requested.length)))
+    throw invalidInput('--service-read 需要本次安装或更新含已审核查询的插件，取值 allow 或 deny')
+  if (key && (appliesBili && policy !== undefined ? policy === 'allow' : key===body.biliService)) result.biliService=key
   if (result.biliService && result.biliService !== body.biliService)
     needsApproval.push('允许 service 通过精确权限读取 ' + serviceCommands.join('、'))
+  // 升级、依赖变化及移除都会撤销不再匹配的批准。回滚不会恢复已撤销的批准。
+  const approvals:Record<string,string>={}
+  for (const id of next.keys()) {
+    const digest=approvalFor(id,result.packages,nextMeta)
+    if (!digest) continue
+    const keep = requested.includes(id) && policy!==undefined ? policy==='allow' : digest===body.serviceApprovals?.[id]
+    if (!keep) continue
+    approvals[id]=digest
+    if (body.serviceApprovals?.[id]!==digest)
+      needsApproval.push('允许 service 通过精确权限读取 '+publicReads(id,nextMeta.get(id)).join('、'))
+  }
+  if (Object.keys(approvals).length) result.serviceApprovals=approvals
   if (result.packages.length > 256) throw conflict('插件数量超限')
   checkGraph(result, nextMeta, issues)
   for (const [id, issue] of issues) {
@@ -320,7 +366,7 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
     }
     for (const p of installed) {
       if (!p.enabled || failures.has(p.id)) continue
-      for (const command of meta.get(p.id)?.commands ?? []) names.add([p.id, ...command.path].join(' '))
+      for (const command of meta.get(p.id)?.commands ?? []) if (!command.hidden) names.add([p.id, ...command.path].join(' '))
     }
     return names
   }
@@ -334,6 +380,7 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       generation,
       host: host.version,
       pending,
+      domainJobs,
       source,
       action,
       result,
@@ -346,6 +393,9 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
     action,
     source,
     previousGeneration: generation,
+    ...(result.retained?{retained:{version:result.retained.version,tree:result.retained.tree,count:result.retained.records.length}}:{}),
+    domainJobs,
+    approvedQueries: Object.fromEntries(Object.keys(approvals).map(id=>[id,activeReads(id,result,nextMeta)])),
     ...(pending ? {jobs:pending,dataRevision:1} : {}),
     changed,
     planDigest,
@@ -361,13 +411,16 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       sha256,
       capabilities: nextMeta.get(id)?.manifest.capabilities ?? null,
       dependencies: nextMeta.get(id)?.manifest.dependencies ?? null,
+      optionalDependencies: nextMeta.get(id)?.manifest.optionalDependencies ?? {},
+      configKeys: nextMeta.get(id)?.manifest.config?.map(k=>k.key) ?? [],
     })),
     removed: body.packages.filter((p) => !next.has(p.id)).map((p) => p.id),
     retired: result.retired,
   }
   if (values['dry-run']) return { data: { ...plan, generation, dryRun: true } }
   if (values['accept-plan'] !== undefined && values['accept-plan'] !== planDigest) stale()
-  if (pending) (await import('./pending.ts')).protectRemoval(pending, removing, replacing)
+  await checkPending(false)
+  if (pending) (await import('./pending.ts')).protectRemoval(retainedJobs('bili',pending,result.retained), removing, replacing)
   if (needsApproval.length && !values['accept-plan']) {
     throw new AstraError('PLUGIN_APPROVAL_REQUIRED', needsApproval.join('，'), {
       exitCode: 3,
@@ -387,13 +440,15 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
   for (const item of changes.values()) stage(item, host.version)
   if (removing || replacing) {
     const { pendingBili, protectRemoval } = await import('./pending.ts')
-    protectRemoval(await pendingBili(), removing, replacing)
+    protectRemoval(retainedJobs('bili',await pendingBili(),result.retained), removing, replacing)
   }
   if (provider?.enabled && (changedProvider || !pins.get('bili')?.enabled || changes.has('bili'))) {
     const { prepareBiliStorage } = await import('./bili-storage.ts')
     await prepareBiliStorage()
   }
   if (index?.sequence && knownIndex()?.sha256 !== index.sha256) stale()
+  if(values['retain-legacy']!==undefined) validatePrior()
+  await checkPending(true)
   const active = changed ? commit(base, result, identity.name, action) : generation
   return { data: { ...plan, generation: active } }
 }

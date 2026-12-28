@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { corroboratedCredit, primaryCredit } from '../src/music/verify-route.ts'
-import type { Hit } from '../src/music/platforms.ts'
-import type { Track } from '../src/music/netease.ts'
+import { corroboratedCredit, primaryCredit } from './legacy/music/verify-route.ts'
+import type { Hit } from './legacy/music/platforms.ts'
+import type { Track } from './legacy/music/netease.ts'
 
 const { t, lists }: { t: Track; lists: Hit[][] } = JSON.parse(
   readFileSync(new URL('./fixtures/album-credits.json', import.meta.url), 'utf8'),

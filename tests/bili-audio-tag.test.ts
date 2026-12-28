@@ -10,8 +10,8 @@ import { mkdtempSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { processBiliAudio, audioTargetFormat } from '../src/bili/audio-tag.ts'
-import { audioPlan } from '../src/bili/download.ts'
+import { processBiliAudio, audioTargetFormat } from './legacy/bili/audio-tag.ts'
+import { audioPlan } from './legacy/bili/download.ts'
 
 /** 造一个带音频流的 m4a 作为"刚下下来的音频流"。 */
 function makeSource(dir: string): string {

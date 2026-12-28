@@ -172,14 +172,23 @@ export interface FileInput {
   sha256?: string | null
 }
 
+// 相对路径是跨实例的库内标识，统一用 /。绝对路径仍走本机 path.join。
+// Linux 上反斜杠是合法文件名字符，不能无条件替换。
+function storedPath(rel: string): string {
+  return path.sep === '\\' ? rel.replaceAll('\\', '/') : rel
+}
+
 export async function upsertFile(db: Database, input: FileInput): Promise<string> {
   const now = new Date().toISOString()
+  const rel = storedPath(input.relPath)
+  // 历史 Windows 数据使用反斜杠。覆盖保护和去重均须识别两种写法，不批量重写旧库。
   const existing = await db.conn.query<{ id: string; state: string }>(
-    'select id,state from files where root_id = ? and rel_path = ?',
-    [input.rootId, input.relPath],
+    'select id,state from files where root_id = ? and rel_path in (?, ?, ?)',
+    [input.rootId, rel, rel.replaceAll('/', path.sep), input.relPath],
   )
   if (existing[0]) {
-    if (retained(existing[0].state)) throw new AstraError('ASSET_HELD','保留原位置，不覆盖历史')
+    if (existing.some(row => retained(row.state))) throw new AstraError('ASSET_HELD','保留原位置，不覆盖历史')
+    if (existing.length > 1) throw new AstraError('ASSET_PATH_CONFLICT', '同一文件有多个位置记录，无法自动覆盖')
     await db.conn.exec(
       'update files set asset_id = ?, size = ?, mtime = ?, hash = ?, sha256 = ?, state = ?, last_seen = ? where id = ?',
       [input.assetId, input.size ?? null, input.mtime ?? null, input.hash ?? null,
@@ -191,7 +200,7 @@ export async function upsertFile(db: Database, input: FileInput): Promise<string
   await db.conn.exec(
     `insert into files (id, asset_id, root_id, rel_path, size, mtime, hash, sha256, state, first_seen, last_seen)
      values (?, ?, ?, ?, ?, ?, ?, ?, 'present', ?, ?)`,
-    [id, input.assetId, input.rootId, input.relPath, input.size ?? null, input.mtime ?? null,
+    [id, input.assetId, input.rootId, rel, input.size ?? null, input.mtime ?? null,
       input.hash ?? null, input.sha256 ?? null, now, now],
   )
   return id
@@ -209,7 +218,7 @@ export async function recordDownload(
     const inner: Database = { ...db, conn: tx }
     const id = await upsertAsset(inner, asset)
     const fileId = await upsertFile(inner, { ...file, assetId: id, sha256: extra?.sha256 ?? file.sha256 })
-    await event(inner, 'downloaded', id, fileId, { rel_path: file.relPath, size: file.size })
+    await event(inner, 'downloaded', id, fileId, { rel_path: storedPath(file.relPath), size: file.size })
     return { assetId: id, fileId }
   })
 }
@@ -387,7 +396,9 @@ export async function scan(
         mtime_ms: r.mtime_ms === null ? null : Number(r.mtime_ms),
       })))
 
-    const byPath = new Map(rows.map((r) => [r.rel_path, r]))
+    // 只规范匹配键。条件更新仍需使用原行的 rel_path，避免并发修改后误写。
+    const byPath = new Map(rows.map((r) => [storedPath(r.rel_path), r]))
+    if (byPath.size !== rows.length) throw new AstraError('ASSET_PATH_CONFLICT', '同一文件有多个位置记录，无法自动扫描')
     const byHash = new Map<string, typeof rows[number]>()
     // inode 只当线索：Filebeat 文档明确说设备号在 LVM / 网络共享 / 容器里会变，
     // 所以命中才认，不命中继续走指纹。
@@ -419,7 +430,7 @@ export async function scan(
       continue
     }
 
-    const onDisk = new Set(files.map(e => path.relative(root.abs_path,e.abs)))
+    const onDisk = new Set(files.map(e => storedPath(path.relative(root.abs_path, e.abs))))
     // 图片在音乐库里是附属（cover.jpg），在 pixiv 库里就是资产本身。
     // 空 root（第一次扫描）没有记录可参考，就看盘上文件的类型分布 ——
     // 否则「往空目录里搬进来一张图」会被当成 sidecar 直接跳过，跨 root 复活永远失败。
@@ -443,7 +454,7 @@ export async function scan(
       if (base.startsWith('.')) continue
       if (skipExt.test(base)) continue
       scanned += 1
-      const rel = path.relative(root.abs_path, entry.abs)
+      const rel = storedPath(path.relative(root.abs_path, entry.abs))
       const size = entry.size
       const same = byPath.get(rel)
       if (same && retained(same.state)) continue
@@ -473,7 +484,7 @@ export async function scan(
       const byIno = byInode.get(`${entry.dev}:${entry.ino}`)
       // 删除后 inode 容易复用。只对原先在线且尺寸、修改时间未变的记录使用快路径。
       if (byIno && byIno.state === 'present' && byIno.size === size && byIno.mtime_ms === entry.mtimeMs &&
-          !onDisk.has(byIno.rel_path) && !seen.has(byIno.id)) {
+          !onDisk.has(storedPath(byIno.rel_path)) && !seen.has(byIno.id)) {
         seen.add(byIno.id)
         inodeMoves.push({ entry, rel, row: byIno })
         continue
@@ -559,7 +570,7 @@ export async function scan(
         return
       }
       const hit = byHash.get(fp)
-      if (hit && !onDisk.has(hit.rel_path) && !seen.has(hit.id)) {
+      if (hit && !onDisk.has(storedPath(hit.rel_path)) && !seen.has(hit.id)) {
         seen.add(hit.id)
         const from = hit.rel_path
         if (!await db.conn.exec(
@@ -577,7 +588,7 @@ export async function scan(
       // 刚入库的行还没有指纹（recordDownload 不读内容），
       // size 能唯一对上一条未认领的记录时，就按「移动」处理
       const bucket = bySizeRows.get(item.size) ?? []
-      const healable = bucket.filter((r) => !r.hash && !r.asset_id.startsWith('comic-') && !onDisk.has(r.rel_path) && !seen.has(r.id))
+      const healable = bucket.filter((r) => !r.hash && !r.asset_id.startsWith('comic-') && !onDisk.has(storedPath(r.rel_path)) && !seen.has(r.id))
       if (healable.length === 1) {
         const target = healable[0]!
         seen.add(target.id)
@@ -592,7 +603,7 @@ export async function scan(
       }
       // 跨 root 复活：这个文件的指纹在别的 root 里是一条 missing 记录
       const tomb = tombByHash.get(fp)
-      if (tomb && !seen.has(tomb.id) && !(tomb.root_id === root.id && onDisk.has(tomb.rel_path))) {
+      if (tomb && !seen.has(tomb.id) && !(tomb.root_id === root.id && onDisk.has(storedPath(tomb.rel_path)))) {
         seen.add(tomb.id)
         tombByHash.delete(fp)
         const fromRoot = allRoots.find((r) => r.id === tomb.root_id)?.label ?? '?'
@@ -766,7 +777,7 @@ async function adoptEntry(
   const ext = path.extname(base).toLowerCase()
   if (!MEDIA_EXT.has(ext)) return null
 
-  const rel = path.relative(root.abs_path, abs)
+  const rel = storedPath(path.relative(root.abs_path, abs))
   // B 站下载器的 sidecar 有两套命名：`x.nfo` 和 `x.Metadata.nfo`，都要认
   const stem = abs.replace(/\.[^.]+$/, '')
   let nfo: string | null = null
@@ -848,7 +859,7 @@ export async function adopt(
   for (const root of targets) {
     const known = new Set(
       (await db.conn.query<{ rel_path: string }>('select rel_path from files where root_id = ?', [root.id]))
-        .map((r) => r.rel_path),
+        .map((r) => storedPath(r.rel_path)),
     )
     const files = await walk(root.abs_path)
     for (const entry of files) {
@@ -871,7 +882,7 @@ export async function adopt(
           && !(options.kinds.includes('image') && isImage)
           && !(options.kinds.includes('ebook') && isEbook)) continue
       }
-      const rel = path.relative(root.abs_path, abs)
+      const rel = storedPath(path.relative(root.abs_path, abs))
       if (known.has(rel)) {
         result.skipped += 1
         continue
@@ -1058,7 +1069,10 @@ export async function findAssets(db: Database, keyword: string, limit = 20): Pro
   // 光搜 assets 会一个都搜不到。路径是「它在哪」，标题是「它是什么」，两个都要能搜，
   // 但**不要把路径塞进 title** —— 那就成了同一事实存两份，早晚不一致。
   const scope = assetScope('a')
-  return db.conn.query<AssetRow>(
+  const normalize = path.sep === '\\' && storedPath(keyword).includes('/')
+  const field = normalize ? "replace(f.rel_path, ?, '/')" : 'f.rel_path'
+  const pathParams = normalize ? [path.sep, storedPath(like)] : [like]
+  const rows = await db.conn.query<AssetRow>(
     `select a.id, a.platform, a.native_id, a.kind, a.title, a.artists, a.album,
             (select f.rel_path from files f where f.asset_id = a.id
               order by case f.state when 'present' then 0 else 1 end, f.rel_path limit 1) as rel_path
@@ -1067,13 +1081,14 @@ export async function findAssets(db: Database, keyword: string, limit = 20): Pro
         or exists (
           select 1 from files f join roots r on r.id = f.root_id
            where f.asset_id = a.id
-             and (f.rel_path like ? or r.label like ? or r.abs_path like ?)
+             and (${field} like ? or r.label like ? or r.abs_path like ?)
         ))${scope.sql}
         and not (exists (select 1 from files h where h.asset_id=a.id and h.state in ('deleted','trashed','superseded','temporary'))
              and not exists (select 1 from files p where p.asset_id=a.id and p.state='present'))
      order by a.title limit ?`,
-    [like, like, like, like, like, like, like, ...scope.params, limit],
+    [like, like, like, like, ...pathParams, like, like, ...scope.params, limit],
   )
+  return rows.map(row => row.rel_path ? { ...row, rel_path: storedPath(row.rel_path) } : row)
 }
 
 export interface FileRow {
@@ -1103,7 +1118,7 @@ export async function whereAsset(
      where f.asset_id = ?${scope.sql} order by f.state, f.rel_path`,
     [id, ...scope.params],
   )
-  const withAbs = rows.map((r) => ({ ...r, abs_path: path.join(r.root_path, r.rel_path) }))
+  const withAbs = rows.map((r) => ({ ...r, rel_path: storedPath(r.rel_path), abs_path: path.join(r.root_path, r.rel_path) }))
 
 
   // 容器可能只挂载部分根目录。离线时仅返回数据库状态。

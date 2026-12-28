@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildSearchUrl, listMeta, originalImageUrl, parseGalleryEntries, quoteBigInts, toItem } from '../src/x/api.ts'
+import { buildSearchUrl, listMeta, originalImageUrl, parseGalleryEntries, quoteBigInts, toItem } from './legacy/x/api.ts'
 
 test('搜索 URL：关键词 + 全部过滤器都进 q，f 对应 tab', () => {
   const url = buildSearchUrl({

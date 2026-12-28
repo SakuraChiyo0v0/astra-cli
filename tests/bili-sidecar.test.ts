@@ -10,10 +10,10 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { buildNfo, sidecarKinds, sidecarPath } from '../src/bili/sidecar.ts'
-import { targetPathFor } from '../src/bili/download.ts'
+import { buildNfo, sidecarKinds, sidecarPath } from './legacy/bili/sidecar.ts'
+import { targetPathFor } from './legacy/bili/download.ts'
 import { getConfig, setConfig } from '../src/core/config.ts'
-import type { VideoInfo } from '../src/bili/api.ts'
+import type { VideoInfo } from './legacy/bili/api.ts'
 
 // **必须隔离 ASTRA_HOME。** 有几个用例会调 `setConfig` 验证配置优先级，
 // 没隔离的话会写进真实的 `~/.astra/config.json` —— 之前就污染过一次
@@ -143,24 +143,24 @@ test('音频落盘的根目录：默认音乐库，配了 audio-dir 就独立，
 // ---- P0#2c：TIT2 取歌名，不是分 P 名 ----
 
 test('歌名从《》里取最后一个，不是分 P 名', async () => {
-  const { songTitleOf } = await import('../src/bili/download.ts')
+  const { songTitleOf } = await import('./legacy/bili/download.ts')
   // 线上原样：分 P 名「绿色」，歌名在标题的第二个《》里
   const real = { title: '⚡《鳄鱼摇の小曲》🐊《绿色DJ》完整版“若不是你突然闯进我生活~”⚡/AI東 雪蓮' }
   assert.equal(songTitleOf(real, { part: '绿色' }), '绿色DJ', '要取最后一个《》——前面常是副标题')
 })
 
 test('没有《》时退回分 P 名', async () => {
-  const { songTitleOf } = await import('../src/bili/download.ts')
+  const { songTitleOf } = await import('./legacy/bili/download.ts')
   assert.equal(songTitleOf({ title: '某个视频标题' }, { part: '第一集' }), '第一集')
 })
 
 test('分 P 名也空时用视频标题', async () => {
-  const { songTitleOf } = await import('../src/bili/download.ts')
+  const { songTitleOf } = await import('./legacy/bili/download.ts')
   assert.equal(songTitleOf({ title: '标题' }, { part: '' }), '标题')
 })
 
 test('只有一个《》时正常取到', async () => {
-  const { songTitleOf } = await import('../src/bili/download.ts')
+  const { songTitleOf } = await import('./legacy/bili/download.ts')
   assert.equal(songTitleOf({ title: '《年轮》官方MV' }, { part: '年轮' }), '年轮')
 })
 
@@ -168,7 +168,7 @@ test('只有一个《》时正常取到', async () => {
 
 test('配了 bili.audio-template 时用它，不再一个视频一个目录', async () => {
   const { getConfig, setConfig } = await import('../src/core/config.ts')
-  const { targetPathFor } = await import('../src/bili/download.ts')
+  const { targetPathFor } = await import('./legacy/bili/download.ts')
   const { renderTemplate } = await import('../src/core/template.ts')
   const prev = getConfig('bili.audio-template')
   try {

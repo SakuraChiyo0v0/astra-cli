@@ -4,8 +4,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { decide, variantFlags } from '../src/music/match.ts'
-import { toTrack, type Track } from '../src/music/netease.ts'
+import { decide, variantFlags } from './legacy/music/match.ts'
+import { toTrack, type Track } from './legacy/music/netease.ts'
 
 function fixture(name: string): { keyword: string; tracks: Track[] } {
   const raw = JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')) as {

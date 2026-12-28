@@ -1,5 +1,5 @@
 /**
- * 通用后台任务骨架（音乐与 B 站共用）。
+ * 通用后台任务骨架，兼容内置域和独立插件。
  *
  * 分工：
  * - **这里**管生命周期：建任务、起后台进程、并发跑、取消、恢复、计数、收尾通知
@@ -20,7 +20,7 @@ import { mkdirSync, openSync, closeSync } from 'node:fs'
 import path from 'node:path'
 import { all, num, numOrNull, one, run, tx } from './state.ts'
 import { AstraError } from './errors.ts'
-import { homePath, instanceId } from './paths.ts'
+import { executionNodeId, homePath, instanceId, isExecutionNode, requireExecutionNode } from './paths.ts'
 import { notify } from './notify.ts'
 import { currentIdentity, currentToken } from './identity.ts'
 import { pinnedEntry } from './entry.ts'
@@ -32,7 +32,7 @@ export type ItemStatus = 'queued' | 'running' | 'downloaded' | 'skipped' | 'fail
 
 export interface JobView {
   id: string
-  /** 哪个能力域的任务：`music` / `bili`。 */
+  /** 发起任务的领域。 */
   domain: string
   kind: string
   title: string
@@ -181,7 +181,7 @@ function parseJson(text: string | null): Record<string, unknown> | null {
 }
 
 function alive(pid: number | null): boolean {
-  if (!pid) return false
+  if (!pid || !Number.isSafeInteger(pid) || pid < 1) return false
   try {
     process.kill(pid, 0)
     return true
@@ -217,18 +217,32 @@ function domainOf(row: JobRow): string {
   return typeof meta?.domain === 'string' ? meta.domain : 'music'
 }
 
+/** PID 只在所属节点的命名空间中有效。旧任务无节点标记，只允许指定的执行节点判断。 */
+function localProcess(meta: Record<string, unknown> | null) {
+  return (
+    isExecutionNode() &&
+    (!meta || !Object.hasOwn(meta, '_executionNode') || meta._executionNode === executionNodeId()) &&
+    (!meta?._astra || (meta._astra as { instanceId?: string }).instanceId === instanceId())
+  )
+}
+function requireLocalProcess(meta: Record<string, unknown> | null) {
+  if (!localProcess(meta))
+    throw new AstraError('EXECUTION_NODE', '任务进程属于其他执行节点，不在当前节点检查或终止', { exitCode: 3 })
+}
+
 async function toView(raw: JobRow): Promise<JobView> {
   const row = normalizeJob(raw)
   const meta = parseJson(row.meta)
   let status = row.status as JobStatus
-  const local = !meta?._astra || (meta._astra as { instanceId?: string }).instanceId === instanceId()
   // 刚建好、还没起 worker 的任务 pid 为空 —— 不能当成中断。早先 createJob 自己返回视图时
   // 就会走到这里，把每个新任务当场写成 interrupted（worker 起来后再改回 running），
   // 建完立刻查进度的调用方（`novel get --wait`）因此一上来就看到「已中断」
-  const justCreated = status === 'queued' && !row.pid && Date.now() - Date.parse(row.created_at) < 60_000
-  if (local && (status === 'running' || status === 'queued') && !justCreated && !alive(row.pid)) {
+  const justCreated = status === 'queued' && !row.pid && Date.now() - Date.parse(row.updated_at) < 60_000
+  if ((status === 'running' || status === 'queued') && !justCreated && localProcess(meta) && !alive(row.pid)) {
     status = 'interrupted'
-    await run("update jobs set status = 'interrupted', updated_at = ? where id = ? and status=? and updated_at=?", [now(), row.id,row.status,row.updated_at])
+    await run("update jobs set status = 'interrupted', updated_at = ? where id = ? and status=? and updated_at=?", [
+      now(), row.id, row.status, row.updated_at,
+    ])
   }
   return {
     id: row.id,
@@ -267,15 +281,23 @@ function itemView(raw: ItemRow): JobItemView {
   }
 }
 
+function guardJobMeta(extra: Record<string, unknown>) {
+  if (['_astra', '_dispatch', '_abandoned', '_executionNode', 'domain', 'toJSON'].some((key) => Object.hasOwn(extra, key)))
+    throw new AstraError('INVALID_INPUT', '任务保留字段只能由宿主写入')
+}
+
 /** 只写用于显示的元信息（domain），业务数据在 items 的 meta 里。 */
 function jobMeta(
   domain: string,
   extra: Record<string, unknown>,
   binding?: import('./plugins/binding.ts').JobBinding,
 ): string {
-  if (Object.hasOwn(extra, '_astra') || Object.hasOwn(extra, 'domain'))
-    throw new AstraError('INVALID_INPUT', '任务保留字段只能由宿主写入')
-  return JSON.stringify({ domain, ...extra, ...(binding ? { _astra: binding } : {}) })
+  guardJobMeta(extra)
+  return JSON.stringify({
+    domain,
+    ...extra,
+    ...(binding ? { _astra: binding, _executionNode: executionNodeId() } : {}),
+  })
 }
 
 async function jobRow(id: string, domain?: string): Promise<JobRow> {
@@ -297,6 +319,16 @@ export interface CreateJobOptions {
   profile?: string | null
   items: JobItemInput[]
   meta?: Record<string, unknown>
+  /** 仅用于原生域的订阅占用校验。宿主不会把快照持久化到任务中。 */
+  subscription?: {
+    id: string
+    kind: string
+    targetId: string
+    lastJobId: string | null
+    lastCheckedAt: string | null
+    lastSeen: string[] | null
+    seenPages?: Record<string, number>
+  }
 }
 
 export async function createJob(
@@ -304,6 +336,7 @@ export async function createJob(
   binding?: import('./plugins/binding.ts').JobBinding,
   reserve?: (conn: import('./db/adapter.ts').Conn, jobId: string) => Promise<void>,
 ): Promise<JobView> {
+  requireExecutionNode()
   if (options.items.length === 0) throw new AstraError('EMPTY_JOB', '任务里没有内容', { exitCode: 4 })
   const id = randomUUID().slice(0, 8)
   await tx(async (conn) => {
@@ -352,6 +385,12 @@ export async function createJob(
 
 /** 起后台 worker。开发态（.ts）和打包态（.mjs）都用当前进程同样的入口与参数。 */
 export async function spawnWorker(domain: string, jobId: string, bound = false): Promise<number> {
+  requireExecutionNode()
+  if (bound) requireLocalProcess(parseJson((await jobRow(jobId, domain)).meta))
+  // 独立域 worker 只接收一次性派发回执。原始业务令牌不跨进程传递。
+  const receipt = bound && domain !== 'bili'
+    ? await (await import('./plugins/domain-jobs.ts')).issueDomainDispatch(domain, jobId)
+    : undefined
   const logDir = homePath('logs')
   mkdirSync(logDir, { recursive: true })
   const log = openSync(path.join(logDir, `job-${domain}-${jobId}.log`), 'a')
@@ -360,6 +399,8 @@ export async function spawnWorker(domain: string, jobId: string, bound = false):
   const env = { ...process.env, ASTRA_QUIET: '0' } as NodeJS.ProcessEnv
   delete env.ASTRA_EXPECT_COMMAND
   delete env.ASTRA_SCHEDULE_RUN
+  delete env.ASTRA_DOMAIN_DISPATCH
+  if (receipt) env.ASTRA_DOMAIN_DISPATCH = receipt
   if (bound) delete env.ASTRA_TOKEN
   else if (currentToken()) env.ASTRA_TOKEN = currentToken()!
   const child = (() => {
@@ -426,17 +467,21 @@ async function isCancelled(jobId: string): Promise<boolean> {
 interface BoundWorker {
   handler: Handler
   check: () => Promise<void>
+  dispatched?: boolean
 }
 export async function runWorker(domain: string, jobId: string, bound?: BoundWorker): Promise<void> {
+  requireExecutionNode()
   const row = await jobRow(jobId, domain)
   if (row.status === 'cancelled') return
-  if (Boolean(parseJson(row.meta)?._astra) !== !!bound)
+  const meta = parseJson(row.meta)
+  requireLocalProcess(meta)
+  if (meta?._abandoned || Boolean(meta?._astra) !== !!bound)
     throw new AstraError('PLUGIN_RESUME_BLOCKED', '不能混用内置和插件任务')
   const handler = bound?.handler ?? handlerFor(domain)
   await bound?.check()
   const claimed = await run(
-    "update jobs set status = 'running', pid = ?, error = null, updated_at = ? where id = ? and status = 'queued'",
-    [process.pid, now(), row.id],
+    `update jobs set status = 'running', pid = ?, error = null, updated_at = ? where id = ? and status = 'queued'${bound?.dispatched ? ' and pid = ?' : ''}`,
+    [process.pid, now(), row.id, ...(bound?.dispatched ? [process.pid] : [])],
   )
   if (!claimed) return
   try {
@@ -470,8 +515,12 @@ async function processItems(domain: string, row: JobRow, handler: Handler, bound
   const ctx: WorkerContext = {
     jobId: row.id,
     domain,
-    cancelled: () => isCancelled(row.id),
+    cancelled: async () => {
+      await bound?.check()
+      return isCancelled(row.id)
+    },
     report: async (seq, outcome) => {
+      if (bound && (await ctx.cancelled())) return
       if (outcome.status === 'failed') {
         await setItem(['failed', null, null, outcome.error.slice(0, 300), now(), null, row.id, seq])
       } else {
@@ -495,7 +544,6 @@ async function processItems(domain: string, row: JobRow, handler: Handler, bound
   const worker = async (): Promise<void> => {
     for (;;) {
       if (await ctx.cancelled()) return
-      await bound?.check()
       const item = pending[cursor]
       cursor += 1
       if (!item) return
@@ -507,18 +555,7 @@ async function processItems(domain: string, row: JobRow, handler: Handler, bound
         )
         await ctx.report(item.seq, outcome)
       } catch (err) {
-        if (
-          bound &&
-          err instanceof AstraError &&
-          [
-            'FORBIDDEN',
-            'PLUGIN_REVOKED',
-            'PLUGIN_RESUME_BLOCKED',
-            'PLUGIN_INTEGRITY',
-            'AUTH_INVALID_TOKEN',
-          ].includes(err.code)
-        )
-          throw err
+        if (bound && accessLost(err)) throw err
         if (err instanceof AstraError && err.code === 'ASSET_HELD') {
           await ctx.report(item.seq, { status: 'skipped', note: '[ASSET_HELD] ' + err.message })
         } else {
@@ -537,8 +574,9 @@ async function processItems(domain: string, row: JobRow, handler: Handler, bound
   if (!(await isCancelled(row.id))) {
     await refreshCounts(row.id)
     // 订阅分 P 在任务仍占用订阅期间回写，防止第二次检查看到完成状态和旧进度。
-    if (bound && handler.afterFinish) {
+    if (bound && !handler.finalize && handler.afterFinish) {
       const result = await getJob(row.id, true, domain)
+      await bound.check()
       await handler.afterFinish(result.job, result.items ?? [])
     }
     const counts = await one<{ total: number; done: number; skipped: number; failed: number }>(
@@ -551,7 +589,8 @@ async function processItems(domain: string, row: JobRow, handler: Handler, bound
     const status: JobStatus = failed === 0 ? 'done' : done + skipped > 0 ? 'partial' : 'failed'
     // 有 finalize 的域：状态先留在 running，finalize 跑完（产物写好）再落最终状态。
     // 否则轮询 `--wait` 的调用方会在「已完成、产物还没出来」的空档拿到结果
-    if (handler.finalize) await runFinalize(domain, row.id, status)
+    await bound?.check()
+    if (handler.finalize) await runFinalize(domain, row.id, status, handler, bound)
     else
       await run("update jobs set status = ?, updated_at = ? where id = ? and status='running'", [
         status,
@@ -565,20 +604,35 @@ async function processItems(domain: string, row: JobRow, handler: Handler, bound
 /** finalize 的结果行，留给 finish() 拼进通知。 */
 const finalizeNotes = new Map<string, string[]>()
 
-async function runFinalize(domain: string, jobId: string, status: JobStatus): Promise<void> {
-  const handler = handlerFor(domain)
-  // finalize 看到的是「即将落定」的状态，便于它判断要不要出产物
-  await run('update jobs set status = ?, updated_at = ? where id = ?', [status, now(), jobId])
+function accessLost(error: unknown) {
+  return error instanceof AstraError &&
+    ['FORBIDDEN', 'EXECUTION_NODE', 'PLUGIN_REVOKED', 'PLUGIN_RESUME_BLOCKED', 'PLUGIN_INTEGRITY', 'AUTH_INVALID_TOKEN'].includes(error.code)
+}
+
+async function runFinalize(domain: string, jobId: string, status: JobStatus, handler: Handler, bound?: BoundWorker): Promise<void> {
+  // 始终使用本次抢单时的处理器。只向处理器传预计状态，不能在数据库短暂暴露 done。
   const snapshot = await getJob(jobId, true, domain)
-  await run("update jobs set status = 'running', updated_at = ? where id = ?", [now(), jobId])
+  if (snapshot.job.status !== 'running') return
+  await bound?.check()
   // finalize 可能要几十秒（打包、传图）。期间用户 cancel 了，就以取消为准：
   // 最终状态只在「还是 running」时才写，不覆盖 cancelled
   const settle = (next: JobStatus, error: string | null = null): Promise<number> =>
     run("update jobs set status = ?, error = coalesce(?, error), updated_at = ? where id = ? and status = 'running'", [next, error, now(), jobId])
   try {
-    finalizeNotes.set(jobId, await handler.finalize!(snapshot.job, snapshot.items ?? []))
+    const notes = await handler.finalize!({ ...snapshot.job, status }, snapshot.items ?? [])
+    await bound?.check()
+    // 小说追更必须等 EPUB 写出后才能推进基线。期间任务仍占用订阅，避免下一轮重复派发。
+    if (bound && handler.afterFinish) {
+      const updated = await getJob(jobId, true, domain)
+      if (updated.job.status !== 'running') return
+      await handler.afterFinish({ ...updated.job, status }, updated.items ?? [])
+      await bound.check()
+    }
+    finalizeNotes.set(jobId, notes)
     await settle(status)
   } catch (err) {
+    if (bound && accessLost(err)) throw err
+    await bound?.check()
     const message = (err as Error).message.slice(0, 300)
     await settle('failed', message)
     finalizeNotes.set(jobId, [`✗ ${message}`])
@@ -593,8 +647,7 @@ export async function patchJob(
   const row = await one<{ meta: string | null }>('select meta from jobs where id = ?', [jobId])
   if (!row) return
   if (patch.meta) {
-    if (Object.hasOwn(patch.meta, '_astra') || Object.hasOwn(patch.meta, 'domain'))
-      throw new AstraError('INVALID_INPUT', '不能覆盖宿主任务绑定')
+    guardJobMeta(patch.meta)
     const merged = { ...(parseJson(row.meta) ?? {}), ...patch.meta }
     await run('update jobs set meta = ?, updated_at = ? where id = ?', [JSON.stringify(merged), now(), jobId])
   }
@@ -636,37 +689,85 @@ export function statusLabel(status: JobStatus): string {
 }
 
 export async function cancelJob(id: string, domain?: string): Promise<JobView> {
+  requireExecutionNode()
   const row = await jobRow(id, domain)
-  const binding = parseJson(row.meta)?._astra as import('./plugins/binding.ts').JobBinding | undefined
+  const meta = parseJson(row.meta)
+  const binding = meta?._astra as import('./plugins/binding.ts').JobBinding | undefined
   if (
-    binding &&
-    (binding.instanceId !== instanceId() ||
-      binding.principal?.id !== currentIdentity().id ||
-      currentIdentity().source !== 'file' ||
-      row.owner !== currentIdentity().name)
+    (row.owner !== null && row.owner !== currentIdentity().name) ||
+    (binding &&
+      (binding.instanceId !== instanceId() ||
+        binding.principal?.id !== currentIdentity().id ||
+        currentIdentity().source !== 'file' ||
+        row.owner !== currentIdentity().name))
   )
     throw new AstraError('FORBIDDEN', '只能由原发起人在原实例中取消任务', { exitCode: 3 })
-  if (['done', 'partial', 'failed', 'cancelled'].includes(row.status)) return toView(row)
+  if (meta?._abandoned || ['done', 'partial', 'failed', 'cancelled'].includes(row.status)) return toView(row)
+  if (row.status !== 'interrupted') requireLocalProcess(meta)
   const scope = ownerScope()
-  await run(
-    `update jobs set status = 'cancelled', updated_at = ? where id = ?${scope ? ' and owner = ?' : ''}`,
-    scope ? [now(), row.id, scope] : [now(), row.id],
+  const changed = await run(
+    `update jobs set status = 'cancelled', updated_at = ? where id = ? and status=? and coalesce(pid,0)=?
+      and coalesce(meta,'')=?${scope ? ' and owner = ?' : ''}`,
+    [now(), row.id, row.status, row.pid ?? 0, row.meta ?? '', ...(scope ? [scope] : [])],
   )
-  if (row.status !== 'interrupted' && alive(row.pid) && row.pid !== process.pid) {
+  if (!changed) throw new AstraError('JOB_CHANGED', '任务状态已变化，请重新查看', { retryable: true })
+  if (row.status !== 'interrupted' && localProcess(meta) && alive(row.pid) && row.pid !== process.pid) {
     try {
       process.kill(row.pid!)
     } catch {
       // 已经退出
     }
   }
-  await run("update job_items set status = 'queued' where job_id = ? and status = 'running'", [row.id])
+  await run(`update job_items set status = 'queued' where job_id = ? and status = 'running'
+    and exists (select 1 from jobs where id=? and status='cancelled')`, [row.id, row.id])
   return (await getJob(row.id, false, domain)).job
 }
 
+/** 只放弃后续恢复，不删除任务记录、条目或已生成的文件。入口负责要求再次输入完整 id。 */
+export async function abandonJob(id: string): Promise<JobView> {
+  requireExecutionNode()
+  const who = currentIdentity()
+  const token = currentToken()
+  const forbidden = (): never => {
+    throw new AstraError('FORBIDDEN', '只能由原发起人在原实例以本机 owner 身份放弃任务', { exitCode: 3 })
+  }
+  if (who.kind !== 'owner' || who.source !== 'file' || !who.tokenId || !token) return forbidden()
+  const { resolveToken } = await import('./auth.ts')
+  const { stateDb } = await import('./state.ts')
+  const hit = await resolveToken(await stateDb(), token, { touch: false })
+  if (!hit || hit.principal.id !== who.id || hit.principal.name !== who.name ||
+      hit.principal.kind !== who.kind || hit.tokenId !== who.tokenId) return forbidden()
+  const row = await jobRow(id)
+  if (row.id !== id) throw new AstraError('INVALID_INPUT', '放弃任务必须提供完整任务 id', { exitCode: 2 })
+  const meta = parseJson(row.meta)
+  if (row.meta && !meta) throw new AstraError('INVALID_INPUT', '原任务元数据不可读，未修改')
+  const binding = meta?._astra as import('./plugins/binding.ts').JobBinding | undefined
+  if ((row.owner !== null && row.owner !== who.name) ||
+      (binding && (binding.instanceId !== instanceId() || binding.principal?.id !== who.id))) return forbidden()
+  if (meta?._abandoned) return toView(row)
+  if (row.status === 'queued' || row.status === 'running')
+    throw new AstraError('JOB_RUNNING', '请先取消任务并确认它已停止', { exitCode: 2 })
+  if (!['cancelled', 'failed', 'partial', 'interrupted'].includes(row.status))
+    throw new AstraError('NOTHING_TO_RESUME', '该任务无需放弃', { exitCode: 2 })
+  const at = now()
+  const saved = { ...meta, _abandoned: { at, by: who.id } }
+  const changed = await run(
+    `update jobs set meta=?, updated_at=? where id=? and status=? and coalesce(meta,'')=?`,
+    [JSON.stringify(saved), at, row.id, row.status, row.meta ?? ''],
+  )
+  if (!changed) throw new AstraError('JOB_CHANGED', '任务状态已变化，请重新查看', { retryable: true })
+  return (await getJob(row.id, false)).job
+}
+
 export async function resumeJob(id: string, domain?: string): Promise<JobView> {
+  requireExecutionNode()
   const row = await jobRow(id, domain)
+  if (row.owner !== null && row.owner !== currentIdentity().name)
+    throw new AstraError('PLUGIN_RESUME_BLOCKED', '只能由原发起人恢复任务', { exitCode: 3 })
   const view = await toView(row)
+  if (view.meta?._abandoned) throw new AstraError('JOB_ABANDONED', '该任务已明确放弃，不能恢复', { exitCode: 3 })
   if (view.domain === 'bili') await (await import('./plugins/binding.ts')).checkResume(view)
+  else await (await import('./plugins/domain-jobs.ts')).checkDomainResume(view)
   if (view.status === 'running' || view.status === 'queued') {
     throw new AstraError('JOB_RUNNING', `任务 ${row.id} 还在跑`, {
       exitCode: 2,
@@ -681,13 +782,25 @@ export async function resumeJob(id: string, domain?: string): Promise<JobView> {
       )
     )?.n,
   )
-  if (retryable === 0)
+  if (retryable === 0 && !(await import('./plugins/pending.ts')).retryFinish(view.domain, view.status))
     throw new AstraError('NOTHING_TO_RESUME', `任务 ${row.id} 没有需要重试的项`, { exitCode: 2 })
   const scope = ownerScope()
-  const claimed = await run(
-    `update jobs set status='queued', pid=null, error=null, updated_at=? where id=? and status=?${scope ? ' and owner = ?' : ''}`,
-    [now(), row.id, view.status, ...(scope ? [scope] : [])],
-  )
+  const saved = { ...view.meta }
+  delete saved._dispatch
+  if (view.meta?._astra) saved._executionNode = executionNodeId()
+  const claim = async (conn: import('./db/adapter.ts').Conn) => {
+    if (view.domain !== 'bili' && view.meta?._astra && view.meta.subscriptionId)
+      await (await import('./plugins/domain-jobs.ts')).claimDomainResume(conn, view)
+    return conn.exec(
+      `update jobs set status='queued', pid=null, error=null, updated_at=?, meta=? where id=? and status=?
+        and coalesce(meta,'')=?${scope ? ' and owner = ?' : ''}`,
+      [
+        now(), view.meta?._astra || view.meta?._dispatch ? JSON.stringify(saved) : row.meta, row.id, view.status, row.meta ?? '',
+        ...(scope ? [scope] : []),
+      ],
+    )
+  }
+  const claimed = await tx(claim)
   if (!claimed) throw new AstraError('JOB_RUNNING', '任务状态已变化，请重新查看')
   await spawnWorker(view.domain, row.id, !!view.meta?._astra)
   return (await getJob(row.id, false, domain)).job

@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { buildBvidIndex } from '../src/bili/download.ts'
+import { buildBvidIndex } from './legacy/bili/download.ts'
 
 function withDir(fn: (dir: string) => void): void {
   const dir = mkdtempSync(path.join(tmpdir(), 'astra-bvid-'))

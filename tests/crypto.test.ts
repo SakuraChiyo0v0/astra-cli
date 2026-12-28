@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { aesEcbDecryptHex, eapiDecryptBody, eapiEncrypt, randomSecretKey, rsaEncryptHex, weapiEncrypt } from '../src/music/crypto.ts'
+import { aesEcbDecryptHex, eapiDecryptBody, eapiEncrypt, randomSecretKey, rsaEncryptHex, weapiEncrypt } from './legacy/music/crypto.ts'
 
 test('weapi：两层 AES + RSA，固定 secretKey 时结果稳定', () => {
   const a = weapiEncrypt({ type: 3 }, { secretKey: '0123456789abcdef' })

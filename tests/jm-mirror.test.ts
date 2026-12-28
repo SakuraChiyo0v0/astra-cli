@@ -7,9 +7,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { downloadChapter } from '../src/jm/download.ts'
+import { downloadChapter } from './legacy/jm/download.ts'
 import { closeState } from '../src/core/state.ts'
-import type { AlbumDetail, ChapterDetail } from '../src/jm/client.ts'
+import type { AlbumDetail, ChapterDetail } from './legacy/jm/client.ts'
 import { SqliteConn, sqliteDialect } from '../src/core/db/sqlite.ts'
 import { migrate } from '../src/core/db/migrations.ts'
 import { addRoot, whereAsset } from '../src/core/db/library.ts'
@@ -78,7 +78,8 @@ test('页都完整时 already_have，并按本子/话数/页码登记', async ()
 
     const files = await whereAsset(db, 'jm:123_c3_p1')
     assert.equal(files.length, 1)
-    assert.equal(files[0]!.rel_path, path.join('123 书', '03', '001.jpg'))
+    assert.equal(files[0]!.rel_path, '123 书/03/001.jpg')
+    assert.equal(files[0]!.abs_path, page)
   } finally {
     await closeState()
     await db.conn.close()

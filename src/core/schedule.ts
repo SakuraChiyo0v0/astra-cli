@@ -15,7 +15,8 @@ import { mkdirSync, openSync, closeSync } from 'node:fs'
 import path from 'node:path'
 import { all, num, one, run, tx, stateDb } from './state.ts'
 import { AstraError, invalidInput } from './errors.ts'
-import { homePath, instanceId } from './paths.ts'
+import { executionNodeId, homePath, instanceId, isExecutionNode } from './paths.ts'
+import type { Conn } from './db/adapter.ts'
 import { currentIdentity, currentToken } from './identity.ts'
 import { record as recordAudit } from './audit.ts'
 import { scheduleRoute, handoff } from './dispatch.ts'
@@ -78,15 +79,23 @@ function plusMinutes(iso: string, minutes: number): string {
 
 const bindTable =
   'create table if not exists astra_schedule_bindings (name text primary key, created_at text not null, principal_id text not null)'
+function assertScheduleNode() {
+  if (!isExecutionNode())
+    throw new AstraError('SCHEDULE_INSTANCE', '本容器不是共享实例指定的调度执行节点', { exitCode: 3 })
+}
+async function ensureScheduleTables(c: Conn) {
+  // 所有首次建表路径共用这把锁。PostgreSQL 的 IF NOT EXISTS 不会串行化并发 DDL。
+  if ((await stateDb()).dialect.name === 'postgres') await c.query('select pg_advisory_xact_lock(81324002)')
+  await c.exec(
+    'create table if not exists astra_scheduler (singleton integer primary key, instance_id text not null)',
+  )
+  await c.exec(bindTable)
+}
 async function schedulerInstance() {
+  assertScheduleNode()
   const who = currentIdentity()
-  const { dialect } = await stateDb()
   await tx(async (c) => {
-    // PostgreSQL 上并发建同名表时，单独的 IF NOT EXISTS 不保证不会冲突。
-    if (dialect.name === 'postgres') await c.query('select pg_advisory_xact_lock(81324002)')
-    await c.exec(
-      'create table if not exists astra_scheduler (singleton integer primary key, instance_id text not null)',
-    )
+    await ensureScheduleTables(c)
     if (who.kind === 'owner' && who.source === 'file')
       await c.exec(
         'insert into astra_scheduler(singleton,instance_id) values(1,?) on conflict(singleton) do nothing',
@@ -97,10 +106,12 @@ async function schedulerInstance() {
       throw new AstraError('SCHEDULE_INSTANCE', '当前目录不是该数据库的调度实例，请用原实例执行 run 或 tick')
   })
 }
+const manual = new Set(['job legacy', 'job abandon'])
 function verifyTarget(argv: string[]) {
   if (
     !argv.length ||
     ['plugin', 'auth', 'mcp', 'schedule', 'login', 'config', 'backup'].includes(argv[0]!) ||
+    manual.has(argv.slice(0, 2).join(' ')) ||
     argv.some((v) => v === '_worker' || v === '--help' || v === '-h' || v.includes('\0'))
   )
     throw invalidInput('不允许调度管理命令、内部入口或帮助')
@@ -113,6 +124,7 @@ export async function addSchedule(input: {
   runNow?: boolean
   disabled?: boolean
 }): Promise<Schedule> {
+  assertScheduleNode()
   const name = input.name.trim()
   if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) {
     throw invalidInput(`任务名不合法：${name}`, '小写字母/数字/下划线/短横线，最长 48 位')
@@ -129,7 +141,7 @@ export async function addSchedule(input: {
 
   const now = nowIso()
   await tx(async (c) => {
-    await c.exec(bindTable)
+    await ensureScheduleTables(c)
     await c.exec(
       `insert into schedules (name, command, interval_min, enabled, owner, next_run_at, created_at)
      values (?, ?, ?, ?, ?, ?, ?)`,
@@ -175,9 +187,11 @@ export function getScheduleForRun(name: string): Promise<Schedule> {
 }
 
 export async function removeSchedule(name: string): Promise<boolean> {
+  assertScheduleNode()
   const schedule = await getSchedule(name)
   const n = await tx(async (c) => {
-    await c.exec(bindTable)
+    await ensureScheduleTables(c)
+    await checkEditor(c, schedule)
     await c.exec('delete from astra_schedule_bindings where name=? and created_at=?', [
       schedule.name,
       schedule.createdAt,
@@ -189,12 +203,22 @@ export async function removeSchedule(name: string): Promise<boolean> {
 }
 
 export async function setEnabled(name: string, enabled: boolean): Promise<Schedule> {
+  assertScheduleNode()
   const schedule = await getSchedule(name)
-  await run('update schedules set enabled = ?, next_run_at = ? where name = ?', [
-    enabled ? 1 : 0,
-    enabled ? (schedule.nextRunAt ?? nowIso()) : schedule.nextRunAt,
-    schedule.name,
-  ])
+  await tx(async (c) => {
+    await ensureScheduleTables(c)
+    await checkEditor(c, schedule)
+    const changed = await c.exec(
+      'update schedules set enabled = ?, next_run_at = ? where name = ? and created_at = ?',
+      [
+        enabled ? 1 : 0,
+        enabled ? (schedule.nextRunAt ?? nowIso()) : schedule.nextRunAt,
+        schedule.name,
+        schedule.createdAt,
+      ],
+    )
+    if (!changed) throw new AstraError('SCHEDULE_BLOCKED', '调度已变化，请重新检查')
+  })
   recordAudit({ action: enabled ? 'schedule.enable' : 'schedule.disable', summary: schedule.name, ok: true })
   return getSchedule(name)
 }
@@ -226,11 +250,19 @@ export function splitCommand(command: string): string[] {
 }
 
 /** 起一个分离进程跑这次调度，日志落 `<ASTRA_HOME>/logs/schedule-<name>.log`。 */
-type Receipt = { name: string; created: string; at: string }
+type Receipt = { name: string; created: string; at: string; node: string }
+async function checkEditor(c: Conn, schedule: Schedule) {
+  const who = currentIdentity()
+  if (who.kind === 'owner') return
+  const [row] = await c.query<{ principal_id: string }>(
+    'select principal_id from astra_schedule_bindings where name=? and created_at=?',
+    [schedule.name, schedule.createdAt],
+  )
+  if (row?.principal_id !== who.id) throw new AstraError('SCHEDULE_BLOCKED', '调度主体已变化')
+}
 async function bound(schedule: Schedule) {
   const who = currentIdentity()
   if (!schedule.owner || schedule.owner !== who.name) return false
-  await run(bindTable)
   const binding = await one<{ principal_id: string }>(
     'select principal_id from astra_schedule_bindings where name=? and created_at=?',
     [schedule.name, schedule.createdAt],
@@ -240,9 +272,12 @@ async function bound(schedule: Schedule) {
 }
 export async function acceptSchedule(raw: string | undefined) {
   if (!raw) throw invalidInput('缺少调度运行标识')
-  const { name, created, at } = JSON.parse(raw) as Receipt
+  assertScheduleNode()
+  const { name, created, at, node } = JSON.parse(raw) as Receipt
+  if (node !== executionNodeId()) throw new AstraError('SCHEDULE_BLOCKED', '调度执行节点已变化')
   const s = await getSchedule(name)
-  const active = 'running:' + process.pid
+  verifyTarget(splitCommand(s.command))
+  const active = 'running:' + process.pid + ':' + node
   if (
     !s.enabled ||
     s.createdAt !== created ||
@@ -271,7 +306,7 @@ async function reason(schedule: Schedule, args: string[]) {
   const routed = await scheduleRoute(args)
   if (!routed) return 'unavailable'
   const { command, rest } = routed
-  if (command.hidden) return 'command'
+  if (command.hidden || manual.has(command.name)) return 'command'
   try {
     parseCommandArgs(command, rest)
   } catch {
@@ -308,8 +343,9 @@ export async function spawnSchedule(schedule: Schedule): Promise<number> {
 function inFlight(schedule: Schedule) {
   if (schedule.lastStatus === 'launching' || schedule.lastStatus === 'running')
     return !!schedule.lastRunAt && Date.now() - Date.parse(schedule.lastRunAt) < 60_000
-  const pid = /^running:([1-9]\d*)$/.exec(schedule.lastStatus ?? '')?.[1]
+  const [, pid, node] = /^running:([1-9]\d*)(?::([a-f0-9]{64}))?$/.exec(schedule.lastStatus ?? '') ?? []
   if (!pid) return false
+  if (node && node !== executionNodeId()) return true
   try {
     process.kill(Number(pid), 0)
     return true
@@ -319,10 +355,12 @@ function inFlight(schedule: Schedule) {
 }
 
 async function startHere(schedule: Schedule): Promise<number> {
+  assertScheduleNode()
   if (!schedule.enabled) throw new AstraError('SCHEDULE_BLOCKED', '计划已手动停用')
   if (inFlight(schedule)) throw new AstraError('SCHEDULE_BLOCKED', '上次调度还在运行')
   const args = splitCommand(schedule.command)
   const target = await reason(schedule, args)
+  assertScheduleNode()
   const at = nowIso()
   const next = plusMinutes(at, schedule.intervalMin)
   const binding = [
@@ -353,7 +391,12 @@ async function startHere(schedule: Schedule): Promise<number> {
     ...process.env,
     ASTRA_QUIET: '0',
     ASTRA_EXPECT_COMMAND: handoff(target, 'schedule', who),
-    ASTRA_SCHEDULE_RUN: JSON.stringify({ name: schedule.name, created: schedule.createdAt, at }),
+    ASTRA_SCHEDULE_RUN: JSON.stringify({
+      name: schedule.name,
+      created: schedule.createdAt,
+      at,
+      node: executionNodeId(),
+    }),
   } as NodeJS.ProcessEnv
   if (who.source === 'file') delete env.ASTRA_TOKEN
   else env.ASTRA_TOKEN = currentToken()!

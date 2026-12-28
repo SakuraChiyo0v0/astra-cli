@@ -12,10 +12,10 @@ import { acceptsService, tools } from '../src/mcp.ts'
 import { describeCommand, type Command } from '../src/core/command.ts'
 
 process.env.ASTRA_HOME = mkdtempSync(join(tmpdir(), 'astra-mcp-cli-'))
-const { route } = await import('../src/main.ts')
+const { route } = await import('./fixtures/compat-host.ts')
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/surface.json', import.meta.url), 'utf8'))
 const expected: string[] = fixture.commands.map((c: { command: string }) => c.command)
-  .filter((name: string) => name !== 'mcp serve' && !name.startsWith('plugin '))
+  .filter((name: string) => !['mcp serve','job abandon','job legacy'].includes(name) && !name.startsWith('plugin '))
 const commands: Command[] = []
 for (const entry of await getCommandRegistry()) {
   const hit = await route(entry.name.split(' '))
@@ -37,6 +37,8 @@ test('CLI mode is explicit and still requires individual grants', () => {
   assert.deepEqual(names(['mcp.cli', 'douyin.collects']), ['douyin collects'])
   assert(!names(['*']).includes('db exec'))
   assert(!names(['mcp.cli','*']).includes('mcp serve'))
+  assert(!names(['mcp.cli','*','job.abandon']).includes('job abandon'))
+  assert(!names(['mcp.cli','*','job.legacy']).includes('job legacy'))
   assert(!names(['mcp.cli','*']).some(n => n.startsWith('plugin ')))
   assert(!names(['mcp.cli','*']).some(n => fixture.hidden.includes(n)))
   const collects = commands.find(c => c.name === 'douyin collects')!
@@ -91,14 +93,14 @@ test('CLI subprocess supports stdin, large responses and enforces revoked grants
     }
     try {
       const remoteHelp = (await run('help', [])).data.commands
-      assert.deepEqual(remoteHelp, fixture.commands.filter((c: {command:string}) => !c.command.startsWith('plugin ')))
+      assert.deepEqual(remoteHelp, fixture.commands.filter((c: {command:string}) => !['job abandon','job legacy'].includes(c.command) && !c.command.startsWith('plugin ')))
       assert.match((await run('douyin login', [], 'not-a-credential')).error.message, /没从输入里找到/)
       assert.match((await run('douyin login', [])).error.message, /没有内容/)
       assert.equal((await run('config', ['set', 'music.quality', '320k'])).ok, true)
       assert.equal((await run('config', ['get', 'music.quality'])).data.value, '320k')
       // A wildcard may expose the command, but cannot share the owner's history.
-      const { saveBiliSession } = await import('../src/bili/auth.ts')
-      const { prepare, saveRows } = await import('../src/bili/history-archive.ts')
+      const { saveBiliSession } = await import('./legacy/bili/auth.ts')
+      const { prepare, saveRows } = await import('./legacy/bili/history-archive.ts')
       saveBiliSession({ uid: '42', cookie: 'SESSDATA=fixture', nickname: null, vip: null, savedAt: new Date().toISOString() })
       await prepare(db.conn)
       await saveRows(db.conn, '42', [{ business: 'archive', id: 1, title: 'fixture', view_at: 1000 }], 'extension')

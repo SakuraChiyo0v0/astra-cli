@@ -4,7 +4,8 @@
  * 不碰网络：Steam 登录/连接 CM 的行为只能真机验，这里只测「不联网也一定会错」的地方。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { assertOwnerOnly } from './fixtures/private-file.ts'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -12,9 +13,9 @@ import { test } from 'node:test'
 const home = mkdtempSync(path.join(tmpdir(), 'astra-steam-test-'))
 process.env.ASTRA_HOME = home
 
-const { pickGames } = await import('../src/steam/games.ts')
-const { clearState, initState, pidAlive, readState, writeState } = await import('../src/steam/runtime.ts')
-const { steamCommands } = await import('../src/steam/commands.ts')
+const { pickGames } = await import('./legacy/steam/games.ts')
+const { clearState, initState, pidAlive, readState, writeState } = await import('./legacy/steam/runtime.ts')
+const { steamCommands } = await import('./legacy/steam/commands.ts')
 const { parseCommandArgs } = await import('../src/core/command.ts')
 
 const owned = [
@@ -51,7 +52,7 @@ test('pickGames: 找不到 / 空输入都要报错', async () => {
   assert.throws(() => pickGames(owned, []), /没有要挂的游戏/)
 })
 
-test('状态文件：写入合并、更新 updatedAt、权限 600', async () => {
+test('状态文件：写入合并、更新 updatedAt、仅属主可读写', async () => {
   clearState('idle')
   assert.equal(readState('idle'), null)
 
@@ -76,8 +77,7 @@ test('状态文件：写入合并、更新 updatedAt、权限 600', async () => 
   // 合并写不能丢字段
   assert.deepEqual(online.appIDs, [438100])
   assert.equal(online.games[0], 'VRChat')
-  // 600：只有属主能读写
-  assert.equal(statSync(path.join(home, 'steam-idle.json')).mode & 0o777, 0o600)
+  assertOwnerOnly(path.join(home, 'steam-idle.json'))
 
   clearState('idle')
   assert.equal(readState('idle'), null)

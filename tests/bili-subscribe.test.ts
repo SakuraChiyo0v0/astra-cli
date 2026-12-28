@@ -10,7 +10,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { pickFresh } from '../src/bili/subscribe.ts'
+import { pickFresh } from './legacy/bili/subscribe.ts'
 
 const current = [{ bvid: 'BV1' }, { bvid: 'BV2' }, { bvid: 'BV3' }]
 
@@ -50,7 +50,7 @@ test('订阅命令确实注册在 bili 下', async () => {
   const prev = process.env.ASTRA_HOME
   process.env.ASTRA_HOME = home
   try {
-    const { listBiliSubscriptions } = await import('../src/bili/subscribe.ts')
+    const { listBiliSubscriptions } = await import('./legacy/bili/subscribe.ts')
     // 空库时返回空数组而不是抛 —— 说明表结构对得上、查询能跑
     assert.deepEqual(await listBiliSubscriptions(), [])
   } finally {

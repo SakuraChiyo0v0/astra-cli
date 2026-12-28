@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseBiliInput } from '../src/bili/target.ts'
+import { parseBiliInput } from './legacy/bili/target.ts'
 
 test('BV 号：大小写不敏感，缺标志位也能认', () => {
   assert.deepEqual(parseBiliInput('BV17x411w7KC'), { kind: 'video', bvid: 'BV17x411w7KC', page: null })

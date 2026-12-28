@@ -1,97 +1,48 @@
 # Astra 插件指南
 
-P3 开发版使用[独立插件仓](https://github.com/SakuraChiyo0v0/astra-plugins)的签名预览源。BeatSaver 1.1.0 和 1.2.0 已分别发布。宿主沿用 0.93.0 开发版本号，正式版同号入口尚无这组管理命令。通过 `help plugin` 检查入口，避免误用 PATH 中的另一个 astra。
+Astra 2.0 默认从[独立插件仓](https://github.com/SakuraChiyo0v0/astra-plugins)的 [stable 分支](https://raw.githubusercontent.com/SakuraChiyo0v0/astra-plugins/refs/heads/stable/registry/stable.json)读取已签名索引。正式批次 [stable-3](https://github.com/SakuraChiyo0v0/astra-plugins/releases/tag/stable-3) 提供 28 个可安装包。安装和迁移请先阅读[发行指南](release-assets.md)。
 
-## 先选宿主
+## 选择功能
 
-| 构建命令 | 入口 | 全新实例的公开命令 | 用途 |
-|---|---|---:|---|
-| `npm run build` | `dist/astra.mjs` | 415 | 兼容现有 405 条命令，加 10 条本地管理命令 |
-| `npm run build:pilot` | `.data/build/pilot/astra.mjs` | 412 | 保留其他旧域，物理排除内置 BeatSaver |
-| `npm run build:core` | `.data/build/core/astra.mjs` | 75 | 独立核心、auth、schedule 和插件管理。配置仅保留 3 个代理键与 5 个通知键 |
+| 空白实例 | 公开命令 | 用途 |
+|---|---:|---|
+| 核心 | 77 | 身份、配置、数据、调度、任务、MCP、插件管理 |
+| `--preset maps` | 80 | BeatSaver |
+| `--preset video` | 129 | Bilibili、媒体处理和分 P、画质库 |
+| `--preset desktop` | 259 | 常用桌面组合 |
+| `--preset nas` | 245 | 常用 NAS 组合 |
+| `--preset full` | 417 | 含原 405 条公开命令及新增 12 条本机管理命令 |
 
-全新核心可直接体验按需安装。兼容档案保留旧实现，`plugin list` 只列独立安装的包。安装、更新和搜索默认联网读取签名索引。日常运行、帮助、禁用、回退和卸载无需连接分发服务。BeatSaver 的地图查询仍需访问公开 API。
+预设只补缺失项，已安装插件保留当前版本和开关。`plugin search` 显示本次索引的预设。`cloud` 必须有 `quark`，`media` 在没有 `device` 时仍可做本地媒体处理。`bili-media` 是 `bili` 的硬依赖，安装时一并解析。查看反向依赖用 `plugin info <id>`。
 
-## 隔离试用
+## 在已初始化的实例中按需安装
 
-需要 Node.js 24 或更高版本、支持硬链接且可写的普通本机磁盘。以下 PowerShell 示例在仓库根、一个新开的终端运行。所有环境改动仅在这个终端内生效。不要把测试目录指向正式实例。
-
-```powershell
-# 先清掉调用环境中的 Astra 覆盖项，避免沿用已有数据库地址或令牌
-Get-ChildItem Env: | Where-Object { $_.Name -like 'ASTRA_*' } | ForEach-Object {
-  [Environment]::SetEnvironmentVariable($_.Name, $null, 'Process')
-}
-$env:ASTRA_HOME = Join-Path ([IO.Path]::GetTempPath()) ('astra-trial-' + [guid]::NewGuid())
-npm ci
-npm run build:core
-$bin = (Resolve-Path .data/build/core/astra.mjs).Path
-node $bin auth owner-token
-node $bin plugin list
-node $bin plugin search beatsaver
-node $bin plugin install beatsaver@1.1.0 --dry-run
-node $bin plugin install beatsaver@1.1.0
-node $bin help beatsaver
-node $bin beatsaver latest --limit 1
-node $bin beatsaver info 14ec2
-node $bin beatsaver search "taylor swift" -n 1
-node $bin plugin disable beatsaver
-node $bin plugin list
-node $bin plugin enable beatsaver
-node $bin plugin update beatsaver@1.2.0
-node $bin beatsaver info 14ec2
-node $bin plugin info beatsaver
-node $bin plugin rollback beatsaver --to 1.1.0
-node $bin beatsaver info 14ec2
-node $bin plugin doctor
-node $bin plugin remove beatsaver
-node $bin plugin list
-```
-
-只需首次运行 `auth owner-token`。它会在新实例中写入本地凭据。不要把实例目录加入代码仓库或打包分享。使用独立体验 ZIP 时按包内 README 操作，始终运行顶层的 `node astra.mjs`，实例数据在同目录的 `.trial` 中。
-
-不指定版本的 `plugin install beatsaver` 和 `plugin update beatsaver` 选择最新兼容版。`plugin install --preset maps` 补齐地图预设的缺项。指定版本能复现上面的对照实验。地图 `14ec2` 在两版均返回 293 秒，1.2.0 的 `data.url` 可直接打开地图页面。回退到 1.1.0 后该字段消失。
-
-## 签名源、离线导入与备份
-
-客户端匿名读取 [preview 分支的累计索引](https://raw.githubusercontent.com/SakuraChiyo0v0/astra-plugins/refs/heads/preview/registry/index.json)，从对应的 [GitHub 预发布](https://github.com/SakuraChiyo0v0/astra-plugins/releases) 下载归档。主分支可以提前包含候选索引，客户端只跟随 `preview`。宿主内置 Ed25519 公钥，校验范围包括签名原文、仓库、频道、时间、序号、归档来源、长度、摘要、命令描述、依赖、授权以及适用平台和运行时。只接受已登记的 HTTPS 下载域。当前试点包为原生 ESM，签名不能替代代码审阅。
-
-离线时把最新有效的 `index.json` 和所需历史版本的 `.tar.gz` 放在同一目录。不要手动解包或改名。`--offline` 需要本机绝对路径，每次独立指定。可在另一个空实例中验证。
+示例假设使用 PowerShell，程序根目录是当前目录，`ASTRA_HOME` 指向该实例且已初始化文件身份。用 `--dry-run` 核对计划后，再单独确认同一操作。不要把计划摘要固定到脚本中。
 
 ```powershell
-$media = (Resolve-Path -LiteralPath ./Astra-P3-Offline).Path
-node $bin plugin search beatsaver --offline $media
-node $bin plugin install beatsaver@1.1.0 --offline $media
-node $bin plugin update beatsaver --offline $media
-node $bin plugin doctor
-node $bin plugin rollback beatsaver --to 1.1.0
+$bin = (Resolve-Path ./astra.mjs).Path
+node $bin version
+node $bin plugin search bili
+$plan = node $bin plugin install bili --dry-run | ConvertFrom-Json
+if (-not $plan.ok) { throw $plan.error.code }
+$plan.data | ConvertTo-Json -Depth 10
 ```
 
-- `plugin search` 和实际安装或更新会保存已验证的索引快照。见过新序号就拒绝较旧索引、同序号分叉或改写已知条目。`--dry-run` 在内存中核对同一套规则，不保存快照。即使包下载失败，新获知的撤销仍会生效。日常启动不会自动刷新撤销，离线机器只知道本机已验证的记录。
-- `PLUGIN_SIGNATURE`、`PLUGIN_INDEX_REPLAY`、`PLUGIN_INDEX_EXPIRED` 分别表示签名不被信任、索引回放和时间无效。核对时钟并获取最新签名索引。过期时已锁定且未撤销的包仍可执行。`PLUGIN_REVOKED` 会阻止执行、安装、启用和回退到对应包，可更新到修复版或回退至可用历史版本。
-- 备份和恢复前停止所有写入，整体复制 `<ASTRA_HOME>/plugins`，包含 `registry.sqlite`、`preview-index` 和 `store`。自定义目录时分别保留完整注册库和包库。在独立实例初始化身份，恢复后先执行 `plugin doctor`，核对 `healthy`、版本、摘要和开关。旧备份可能缺少近期撤销，重新联网后先执行 `plugin search`。
-- P2 的 `ASTRA_PLUGIN_INDEX` 仅用于显式指定受信任的本机开发索引，设置时替代默认联网源。`--offline` 总是使用签名索引。切换到官方预览源前清除该变量，在已有本地包上运行 `plugin update beatsaver --dry-run` 并核准来源变化。锁定签名来源后禁止直接降到未签名更新、混合依赖或跨来源回退。
+完整包可使用离线目录。两次命令都加上 `--offline <解压目录下的 plugins 绝对路径>`。包文件、发行通道、期限、索引代数、历史记录和撤销状态都需通过校验。离线安装会拒绝已过期索引，已经安装的插件日常调用无需联网刷新。完整包包含当前 28 个包，BeatSaver 的 1.1.0 历史归档需另从官方源获取。
 
-## 重复验证
+## 切换和维护
 
-以下脚本只用 Node 标准库。每次新建临时实例，初始化独立身份，核对精简宿主文件摘要、命令数量和版本，最后清理临时状态。在线模式还会核对真实地图详情。离线模式使用同一组公开归档并拒绝联网请求。需要可用的签名索引以及两个未撤销的版本。
-
-```powershell
-node scripts/verify-preview.mjs --host .data/build/core --online
-node scripts/verify-preview.mjs --host .data/build/core --offline ./Astra-P3-Offline
-```
-
-传入解压后的体验包时，`--host` 指向其中的 `host` 子目录。该脚本输出单个 JSON，成功时 `data.states` 中依次为 1.1.0、1.2.0、1.1.0。详细验证和范围见 [P3 实施记录](归档/2026-12-28%20Astra%20插件化%20P3.md)。
-
+在独立测试实例中可安装 `beatsaver@1.1.0`，再执行 `plugin update beatsaver` 和 `plugin rollback beatsaver --to 1.1.0`。每步可先预览并附上相同参数确认。回退只使用已经验证且仍在本地的历史版本，之前失效的服务批准不会因回退恢复。
 ## 十个本机管理入口
 
-所有管理入口和原生独立包命令都只接受文件来源的本机 owner 身份。即使获得远端通配授权，也不能经 MCP 发现或执行这些管理动作。
+所有管理入口只接受本机文件来源的 owner。即使获得远端通配授权，也不能经 MCP 发现或执行这些管理动作。业务包默认本地运行，单独批准的只读查询还需服务主体逐条授权。
 
 | `plugin` 子命令 | 说明 |
 |---|---|
 | `list` | 读取当前生效代、版本、开关、实际可执行状态、阻塞原因和已退役的旧提供方 |
 | `info <id>` | 查看包摘要、入口、命令、声明的权限、依赖和反向依赖 |
 | `search [关键词]` | 查看索引来源、版本、运行时兼容性、撤销与预设。缺少兼容性声明的开发包显示 null，安装时重验包清单 |
-| `doctor [id]` | 复验本地注册库、文件摘要、兼容性和依赖。用 `healthy` 判断检查结果。注册库不可读时返回错误 |
+| `doctor [id]` | 复验本地注册库、文件摘要、兼容性和依赖。用 `healthy` 判断检查结果，`--migration` 另报运行状态与调度摘要。注册库不可读时返回错误 |
 | `install <id>[@版本]` | 选定精确版本或最高兼容稳定版并默认启用。`--disabled` 只安装。`--preset maps` 安装缺少的预设项 |
 | `disable <id>` | 隐藏命令并拒绝新调用，保留历史包和设置。有启用中的依赖方时拒绝 |
 | `enable <id>` | 再检查包、入口和依赖。需要的依赖未启用时先处理依赖 |
@@ -101,39 +52,9 @@ node scripts/verify-preview.mjs --host .data/build/core --offline ./Astra-P3-Off
 
 六个变更命令均接受 `--dry-run` 和 `--accept-plan <摘要>`。预览仅检查归档与元数据，不运行入口、写入包目录或发布新代。检查 `packages`、`needsApproval`、`addedCommands`、`removedCommands` 和 `planDigest`。目录变动、活跃代变化、索引或所选产物变化会使旧确认失效。同状态重复操作不增加代数。
 
-### 显式替换兼容档案中的 BeatSaver
+## Bilibili 与登录
 
-在另一个全新隔离实例中使用 `npm run build` 的产物并初始化本机身份。首次替换使用下面的两步，先检查打印出的计划，确认后再运行最后一行。只允许已在旧域清单声明可替换的领域切换提供方。
-
-```powershell
-$bin = (Resolve-Path dist/astra.mjs).Path
-$plan = node $bin plugin install beatsaver --replace-legacy --dry-run | ConvertFrom-Json
-$plan.data | ConvertTo-Json -Depth 8
-# 确认提供方、摘要、权限及影响后再执行
-node $bin plugin install beatsaver --replace-legacy --accept-plan $plan.data.planDigest
-```
-
-旧版和新版展示相同的三条命令时，新增与隐藏清单均为空，`needsApproval` 仍会提示替换。禁用、损坏和卸载都不会自动启用旧实现。需要继续使用时可在同一实例重装历史上相同摘要的可信包。切换前应使用独立测试实例，避免影响依靠旧提供方的远端调用。
-
-## Bilibili 本地试点
-
-使用 P4 的精简构建和插件仓的本地包。当前签名源只发布过 BeatSaver。`bili` 需要 SDK 1.1 的宿主服务，0.93.0 正式版和 P3 预览宿主均不能直接运行。先在独立的无凭据环境执行，避免沿用正式数据库、工作目录或通知出口。打包好的 P4 体验包已设置本地索引和隔离目录，按包内 README 使用即可。
-
-两仓同级检出时，从主仓根目录运行以下 PowerShell。首次使用先分别在主仓和插件仓安装锁定依赖。`pack:local` 要求输出目录不存在。
-
-```powershell
-npm run build:core
-$bin = (Resolve-Path .data/build/core/astra.mjs).Path
-$trial = Join-Path ([IO.Path]::GetTempPath()) ("astra-p4-" + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $trial | Out-Null
-npm --prefix ../astra-plugins run pack:local -- (Join-Path $trial packages) bili
-Get-ChildItem Env: | Where-Object Name -like 'ASTRA_*' | Remove-Item
-$env:ASTRA_HOME = Join-Path $trial home
-$env:ASTRA_PLUGIN_INDEX = Join-Path $trial packages/index.json
-node $bin auth owner-token
-$plan = node $bin plugin install bili --dry-run | ConvertFrom-Json
-$plan.data | ConvertTo-Json -Depth 8
-```
+沿用上面 `plugin install bili --dry-run` 的计划。该插件单独提供 44 条公开命令，分 P 和画质由独立库负责。完整升级后可直接检查 `plugin doctor bili`，无需重复安装。
 
 在空实例中应看到两个包、44 条新增命令、服务授权列表为空，以及凭据、媒体、任务等能力提示。核对来源和两个 SHA-256 后，单独确认这一份计划。
 
@@ -153,18 +74,18 @@ node $bin bili info BV17x411w7KC
 | 查看依赖 | `plugin info bili` 查看版本和摘要。启用期间不能直接禁用或移除 `bili-media`。无 Music 插件时也能使用宿主管理的音频目录 |
 | 管理任务 | `jobs --domain bili`、`plugin doctor bili` 查看任务和版本。`job resume <id>` 复核原账号、令牌、任务协议、处理器与依赖 |
 | 管理调度 | 在隔离目录用 `schedule add sample --every 6h --cmd "bili info BV17x411w7KC" --disabled` 创建停用计划。`schedule enable sample` 后可用 `schedule run sample` 手动验证，`schedule remove sample` 删除。不会自动注册系统定时器 |
-| 切换兼容宿主 | 有内置 B 站时，在预览和确认命令中均加 `--replace-legacy`。旧任务先由原实现处理。接管整个 `bili` 后，禁用、卸载或故障均不回落到旧实现 |
+| 旧任务 | 已有 0.93.0 的部署请用签名升级器。运行中或排队任务阻止切换，原版休眠任务保留原绑定。用 `job legacy <ID>` 预检，不会自动运行 |
 | 移除与重装 | 先用 `plugin remove bili --dry-run` 检查任务，再移除主包和未被依赖的库。保留业务数据、会话与历史版本，同版本只可重装相同摘要 |
 
 服务读取默认关闭。确需共享时，本机 owner 在 `plugin install bili --service-read allow --dry-run` 核对范围，用相同参数把 `--dry-run` 换为 `--accept-plan <摘要>`。仍须给服务主体逐项授予 `bili.info`、`bili.search`、`bili.history.stats` 或 `bili.history.search`。后两项会读取当前 B 站账号的个人历史。公开查询不带登录会话。`mcp.cli` 和 `bili.*` 均不代替精确授权。用 `--service-read deny` 撤销插件共享。主包或依赖发生版本变更后需重新审批，回退不会恢复之前的批准。
 
-`backup` 的 P4 回执记录插件代、包摘要、配置与文件摘要。SQLite 的 `backup restore` 只在同一实例、收据和业务表结构匹配时恢复业务表，保留恢复前副本和当前的授权、插件、会话、任务、订阅、调度及审计记录。不要在任务执行中恢复。PostgreSQL 的业务库需由数据库工具另行备份与恢复。更多验证及回退限制见 [P4 实施记录](归档/2026-12-28%20Astra%20插件化%20P4.md)。
+`backup` 的回执记录插件代、包摘要、配置与文件摘要。SQLite 的 `backup restore` 只在同一实例、收据和业务表结构匹配时恢复业务表，保留恢复前副本和当前的授权、插件、会话、任务、订阅、调度及审计记录。不要在任务执行中恢复。PostgreSQL 的业务库需由数据库工具另行备份与恢复。更多验证及回退限制见 [P4 实施记录](归档/2026-12-28%20Astra%20插件化%20P4.md)。
 
 ## SDK 与独立发包
 
-主仓维护 [SDK 1.1.0](../src/core/plugins/sdk/CHANGELOG.md)、TestKit 和模板。`npm run sdk:export` 生成 `.data/sdk`，含 `services.ts` 在内的七个文件和 `SHA256.json`。插件仓使用经复核的版本化快照，独立安装依赖和执行测试，不需要相邻的宿主检出。升级 SDK 时先校验协议、版本和逐文件摘要。
+主仓维护 [SDK 1.2.0](../src/core/plugins/sdk/CHANGELOG.md)、TestKit 和模板。`npm run sdk:export` 导出 `.data/sdk`。插件仓使用经过核对的快照，构建无需检出主仓。
 
-在插件仓单独执行 `npm ci --ignore-scripts`、`npm run check`、`npm run build -- beatsaver` 和 `npm run verify`。后者需要构建结果与当前签名索引相同。签名、标签、撤销与轮换流程见[发布指南](https://github.com/SakuraChiyo0v0/astra-plugins/blob/main/docs/release.md)。业务迭代在插件仓进行，主仓旧版 BeatSaver 仅用于兼容和本机开发演练。
+在插件仓运行 `npm ci --ignore-scripts`、`npm run check` 和 `npm run pack:local -- <空输出目录> bili`。需要完整开发索引时把 `bili` 换为 `--all`。开发包仅用于受控测试，公开分发使用[插件仓发行流程](https://github.com/SakuraChiyo0v0/astra-plugins#readme)，先发布依赖再发布使用方。官方已安装包不可切换到同名开发包。
 
 ## 写一个自己的本地插件
 
@@ -216,3 +137,7 @@ Remove-Item Env:ASTRA_PLUGIN_INDEX
 - `PLUGIN_STATE_CHANGED` 表示需要重新预览。若收不到提交回执，先查 `plugin list` 和 `plugin info`。遇到 `PLUGIN_REQUIRED_BY` 先处理反向依赖。`PLUGIN_INTEGRITY` 时保留现场并检查备份，避免删除注册库或覆盖摘要目录。
 - 包库按 id、版本和 SHA-256 保存。相同版本禁止变更内容。修改源码后提升插件版本。当前不自动清理历史包和中断留下的未引用文件。注册库损坏时拒绝使用独立包和可替换的旧提供方，仍可运行诊断与其他领域。
 - 源码模式在 `npm ci`、完整兼容构建和 `npm test` 时生成 `.data/legacy.json`。精简和试点构建只写入各自的版本目录。变更旧域的命令定义后可手工运行 `npm run catalog`。分发宿主时保留整个版本目录和 `legacy.json`。
+
+## 备份和回退
+
+停止写入后备份整个实例目录和数据库。保留注册库、`preview-index` 签名历史、`store`、升级收据、原入口备份以及共享节点文件。远端数据库另做一致性备份。不要恢复单独一个旧注册库来跳过撤销记录或重新开放服务权限。详见[发行和入口切换](release-assets.md)与[任务迁移](domain-jobs.md)。

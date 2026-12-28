@@ -1,7 +1,3 @@
-# 类型检查 + 测试 + 打包。
-#
-# 这个仓库有多个会话并行改，冲突和回归只能靠自动跑发现 —— 本地 `npm run check`
-# 依赖每个人记得跑，实际不会每次都跑。
 name: CI
 
 on:
@@ -9,54 +5,125 @@ on:
     branches: [master, main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        # 只测 24 和 26：package.json 的 engines 要求 >=24（用到 node:sqlite），
-        # 22 上 node:sqlite 还是实验性且行为不同，放进来只会制造假失败。
-        # 26 是 Hermes 官方镜像自带的版本，必须覆盖。
-        node: [24, 26]
+        os: [ubuntu-latest, windows-latest]
+        node: ['24.18.0', '26.7.0']
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-
-      - name: 安装依赖
-        run: npm ci --no-audit --no-fund
-
-      # 媒体处理与 B 站合并依赖 ffmpeg；少了它那部分测试会被跳过而不是失败
-      - name: 安装 ffmpeg
+      - name: 准备 Linux 媒体工具
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-
-      - name: 类型检查
-        run: npm run typecheck
-
-      # 先打包再测试：tests/entry.test.ts 测的就是 dist/astra.mjs 能不能被执行。
-      # 顺序反了它会在 copyFileSync 处 ENOENT，报错完全不像"顺序问题"——
-      # 这个 CI 因此连续红了 25 次。测试内部也会在缺产物时自己 build，双保险。
-      - name: 打包
-        run: npm run build
-
-      - name: 测试
-        run: npm test
-
-      # version 是三处一起改的（package.json / CHANGELOG / dist 内联），漏一处很常见
-      - name: 版本一致性
+      - name: 准备 Windows 媒体工具
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          v=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")
-          echo "package.json = $v"
-          node dist/astra.mjs version | tee /tmp/v.json
-          grep -q "\"$v\"" /tmp/v.json || { echo "dist 内联版本与 package.json 不一致"; exit 1; }
-          grep -q "^## $v" CHANGELOG.md || { echo "CHANGELOG 缺少 $v 的条目"; exit 1; }
-
-      # 打包产物要能真的跑起来 —— 光"编译成功"不算
-      - name: 冒烟：打包产物能执行
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ffprobe -version
+      - run: npm ci --no-audit --no-fund
+      - name: 类型检查、正式构建和完整测试
+        run: npm run check
+      - name: 核对实际入口、版本和变更记录
+        shell: bash
         run: |
-          node dist/astra.mjs version
-          node dist/astra.mjs help | head -c 200
+          set -euo pipefail
+          node dist/astra.mjs version > version-check.json
+          node dist/astra.mjs help > help-check.json
+          node -e 'const assert = require("node:assert/strict"); const v=require("./package.json").version; assert.equal(require("./version-check.json").data.version,v); assert.equal(require("./help-check.json").data.commands.length,77); assert.ok(require("node:fs").readFileSync("CHANGELOG.md","utf8").split(/\r?\n/).includes("## "+v))'
+      - name: 官方签名资产与实际插件组合
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugins=stable-offline
+          node scripts/fetch-stable.mjs "$plugins"
+          node scripts/verify-profiles.mjs dist/astra.mjs --offline "$plugins"
+          # 版本仍为 2.0.0 时，签发后的每次构建都必须还原同一组字节。
+          version="$(node -p 'require("./package.json").version')"
+          if [[ "$version" == 2.0.0 ]]; then
+            node scripts/release.mjs "$plugins" rebuilt > built.json
+            sha256sum built.json
+            if [[ -f release/release-signature.json ]]; then
+              node scripts/verify-release.mjs rebuilt release/release-signature.json
+            fi
+          fi
+
+  integration:
+    name: 双数据库、跨仓任务与升级回退
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: SakuraChiyo0v0/astra-plugins
+          ref: 18edf23262a842cd22e429b2de6e883514ba684c
+          path: .data/plugin-source
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.18.0'
+          cache: npm
+      - name: 准备数据库和媒体工具
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg postgresql openssl
+          pg_config --bindir >> "$GITHUB_PATH"
+      - name: 从两个独立仓库构建核心、兼容入口和本地测试包
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          npm run build:core
+          npm run build:compat
+          npm run sdk:export
+          diff -ru .data/sdk .data/plugin-source/sdk
+          npm ci --prefix .data/plugin-source --ignore-scripts --no-audit --no-fund
+          npm --prefix .data/plugin-source run pack:local -- "$RUNNER_TEMP/local-packages" --all
+      - name: 验证旧版基线与跨版本任务
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --proto '=https' https://github.com/SakuraChiyo0v0/astra-cli/releases/download/v0.93.0/astra-cli-v0.93.0.tar.gz -o prior.tar.gz
+          echo "56656b1e126644e47130ff4877b8ed90030b3614361f3bdd9e2e2e2ac3671c86  prior.tar.gz" | sha256sum -c
+          mkdir prior
+          tar -xzf prior.tar.gz -C prior
+          node scripts/verify-retain.mjs prior.tar.gz dist "$RUNNER_TEMP/local-packages/index.json"
+      - name: 共享执行节点、SQLite 和 PostgreSQL
+        run: |
+          set -euo pipefail
+          node scripts/verify-shared.mjs dist/astra.mjs
+          node scripts/verify-domain-jobs.mjs dist/astra.mjs "$RUNNER_TEMP/local-packages/index.json" "$RUNNER_TEMP" .data/plugin-source --with-postgres
+      - name: Bilibili 登录、媒体、调度、HTTPS MCP 与升级
+        run: node scripts/verify-bili.mjs "$RUNNER_TEMP/local-packages/index.json" prior/astra.mjs "$RUNNER_TEMP" --with-postgres
+      - name: 正式签名的全量安装、旧安装接管、回退和共享挂载
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./package.json").version')"
+          if [[ -f release/release-signature.json && "$version" == 2.0.0 ]]; then
+            node scripts/fetch-stable.mjs stable-offline
+            node scripts/release.mjs stable-offline rebuilt
+            node scripts/verify-upgrade.mjs rebuilt release/release-signature.json prior.tar.gz
+            node scripts/verify-upgrade-postgres.mjs rebuilt release/release-signature.json prior.tar.gz
+          fi

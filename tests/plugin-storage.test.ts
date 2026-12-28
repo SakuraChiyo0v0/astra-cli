@@ -17,7 +17,7 @@ process.env.ASTRA_PLUGIN_HOME = root
 after(() => rmSync(root, {force:true,recursive:true}))
 const digest = hash('data')
 const pin = (id: string): Installed => ({ id, version:'1.0.0', sha256:digest, files:[digest,digest,digest], enabled:true })
-const manifest = manifestSchema.parse(JSON.parse(readFileSync('src/beatsaver/plugin.json','utf8')))
+const manifest = manifestSchema.parse(JSON.parse(readFileSync('tests/legacy/beatsaver/plugin.json','utf8')))
 const cmds = [{path:['info'],handler:'info',usage:'astra beatsaver info',summary:'info',options:{}}]
 const entry = 'export default {handlers:{info(){}}}'
 

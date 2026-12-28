@@ -27,10 +27,11 @@ before(() => {
   const guard = join(root, 'no-builtin.mjs')
   writeFileSync(guard, `import { registerHooks } from 'node:module'
     registerHooks({load(url, ctx, next) {
-      if (url.includes('/src/beatsaver/')) throw new Error('构建依赖了内置 BeatSaver')
+      if (url.includes('/src/beatsaver/') || url.includes('/tests/legacy/beatsaver/')) throw new Error('构建依赖了内置 BeatSaver')
       return next(url, ctx)
     }})`)
   for (const profile of ['pilot','core']) build('--import',pathToFileURL(guard).href,'scripts/build.mjs',profile)
+  build('scripts/build.mjs','compat')
   build('scripts/pack-plugin.mjs', '--test-pair', '--out', repo)
   cpSync('.data/build/pilot', host, { recursive: true })
   writeFileSync(network, `import { appendFileSync } from 'node:fs'
@@ -113,7 +114,7 @@ test('独立宿主：离线包全生命周期、回退、实际处理器版本�
 
 test('兼容宿主：旧领域需要核准替换；移除或损坏后不会复活内置实现', () => {
   const home = join(root,'兼容')
-  const run = cli(home,resolve('dist/astra.mjs'))
+  const run = cli(home,resolve('.data/build/compat/astra.mjs'))
   run(['auth','owner-token'])
   const install = ['plugin','install','beatsaver@1.0.0']
   assert.equal(run(['beatsaver','info','abc']).songName,'astra-cli/0.80 (beatsaver)')
@@ -158,7 +159,7 @@ test('坏包或存储不可写不换代，预设不改变已禁用插件', () =>
 
 test('截断的注册库拒绝回落到旧版，诊断与不相关命令仍然可用', () => {
   const home = join(root,'注册库截断')
-  const run = cli(home,resolve('dist/astra.mjs'))
+  const run = cli(home,resolve('.data/build/compat/astra.mjs'))
   run(['auth','owner-token'])
   const choice = ['plugin','install','beatsaver@1.0.0','--replace-legacy']
   const plan = run([...choice,'--dry-run'])
@@ -209,7 +210,7 @@ test('独立源码目录接入新首词与依赖，拒绝停用被引用的包',
   const output = join(root,'自定义索引')
   mkdirSync(source)
   cpSync(repo,output,{recursive:true})
-  const base = JSON.parse(readFileSync('src/beatsaver/plugin.json','utf8'))
+  const base = JSON.parse(readFileSync('tests/legacy/beatsaver/plugin.json','utf8'))
   const sdk = resolve('src/core/plugins/sdk.ts').replaceAll('\\','/')
   writeFileSync(join(source,'plugin.json'),JSON.stringify({
     ...base, id:'greet', capabilities:[], dependencies:{beatsaver:'^1.0.0'},

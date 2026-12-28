@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { maskSecret, parseXCookie } from '../src/x/auth.ts'
+import { maskSecret, parseXCookie } from './legacy/x/auth.ts'
 
 test('Netscape cookies.txt：取 auth_token 与 ct0', () => {
   const raw = [

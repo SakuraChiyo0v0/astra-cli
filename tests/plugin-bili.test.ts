@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { credentialServices, biliView } from '../src/core/plugins/bili-session.ts'
 import { mediaServices } from '../src/core/plugins/bili-media.ts'
-import { configureBili, getConfig, unsetConfig } from '../src/core/config.ts'
+import { configurePlugins, getConfig, unsetConfig } from '../src/core/config.ts'
 import { createJob } from '../src/core/jobs.ts'
 
 const library: Manifest = {
@@ -85,7 +85,7 @@ test('凭据只发送到审核过的 API，CDN、未授权操作和重定向不�
   assert.equal(limited.session.view(), null)
   assert.throws(() => limited.session.clear())
   await assert.rejects(limited.request('https://api.bilibili.com/x/web-interface/view', { session: ref.digest }))
-  configureBili(true)
+  configurePlugins(new Set(['bili']), [])
   const io = mediaServices('bili danmaku', true, join(root, 'token'), async () => {})
   assert.throws(() => io.files.readFileSync(join(root, 'bili-session.json')))
   assert.throws(() => io.files.writeFileSync(join(root, 'token'), 'no'))

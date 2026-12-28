@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'no
 import { writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { imageIntact, saveVerifiedPage } from '../src/jm/pages.ts'
+import { imageIntact, saveVerifiedPage } from './legacy/jm/pages.ts'
 import { AstraError } from '../src/core/errors.ts'
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])

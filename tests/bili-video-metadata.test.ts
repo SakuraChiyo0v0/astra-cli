@@ -7,8 +7,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { videoMetadata } from '../src/bili/download.ts'
-import type { VideoInfo } from '../src/bili/api.ts'
+import { videoMetadata } from './legacy/bili/download.ts'
+import type { VideoInfo } from './legacy/bili/api.ts'
 
 function info(over: Partial<VideoInfo> = {}): VideoInfo {
   return {

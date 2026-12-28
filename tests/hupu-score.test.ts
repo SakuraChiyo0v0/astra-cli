@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseSchedule, parseScoreBoard, summarizeRounds, type RoundScore } from '../src/hupu/match.ts'
+import { parseSchedule, parseScoreBoard, summarizeRounds, type RoundScore } from './legacy/hupu/match.ts'
 
 const SCHEDULE = {
   result: {

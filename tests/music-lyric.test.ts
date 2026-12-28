@@ -10,9 +10,9 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { lyricFilePaths, pickLyricCandidates, pickUnique } from '../src/music/lyric-cmd.ts'
-import { isCreditLine } from '../src/music/kugou-lyric.ts'
-import type { Track } from '../src/music/netease.ts'
+import { lyricFilePaths, pickLyricCandidates, pickUnique } from './legacy/music/lyric-cmd.ts'
+import { isCreditLine } from './legacy/music/kugou-lyric.ts'
+import type { Track } from './legacy/music/netease.ts'
 
 const track = (id: string, title: string, artists: string[], durationMs: number | null): Track => ({
   id, title, artists, album: null, albumId: null, durationMs, coverUrl: null,
@@ -89,7 +89,7 @@ test('制作人员行不算歌词', async () => {
 // ---- 用户实测反馈的三条（v0.12.11） ----
 
 test('制作信息行和歌名行都要滤掉，真实歌词不能误伤', async () => {
-  const { stripNonLyricLines } = await import('../src/music/lyric-cmd.ts')
+  const { stripNonLyricLines } = await import('./legacy/music/lyric-cmd.ts')
   const lrc = [
     '[00:00.000] 作词 : 汪苏泷',
     '[00:01.000] 作曲 : 汪苏泷',
@@ -105,7 +105,7 @@ test('制作信息行和歌名行都要滤掉，真实歌词不能误伤', async
 })
 
 test('逐字行同样要滤歌名行（带 <mm:ss.xx> 标签时也要认得出）', async () => {
-  const { stripNonLyricLines } = await import('../src/music/lyric-cmd.ts')
+  const { stripNonLyricLines } = await import('./legacy/music/lyric-cmd.ts')
   const word = '[00:00.00]<00:00.00>年<00:00.39>轮<00:00.78> <00:01.17>-<00:01.56> <00:01.95>张<00:02.34>碧<00:02.73>晨'
   const body = '[00:18.81]<00:18.81>圆<00:19.15>圈<00:19.57>勾<00:19.97>勒<00:20.34>成<00:20.71>指<00:21.16>纹'
   const out = stripNonLyricLines(`${word}\n${body}`, { title: '年轮', artists: ['张碧晨'] })
@@ -113,7 +113,7 @@ test('逐字行同样要滤歌名行（带 <mm:ss.xx> 标签时也要认得出�
 })
 
 test('开头第一句歌词不能被当成歌名行删掉', async () => {
-  const { stripNonLyricLines } = await import('../src/music/lyric-cmd.ts')
+  const { stripNonLyricLines } = await import('./legacy/music/lyric-cmd.ts')
   // 《年轮》里的歌名是个常见词，但这一句是歌词
   const lrc = '[00:00.00]年轮转了一圈又一圈'
   const out = stripNonLyricLines(lrc, { title: '年轮', artists: ['张碧晨'] })
@@ -121,7 +121,7 @@ test('开头第一句歌词不能被当成歌名行删掉', async () => {
 })
 
 test('--duration 能在时长明显更近时决胜歧义', async () => {
-  const { pickUnique } = await import('../src/music/lyric-cmd.ts')
+  const { pickUnique } = await import('./legacy/music/lyric-cmd.ts')
   const candidates = pickLyricCandidates(
     [track('1', 'Cry For Me', ['Echo艾歌'], 301802), track('2', 'Cry For Me', ['DJ阿哲'], 299331)],
     { title: 'Cry For Me', durationMs: 302000 },
@@ -130,7 +130,7 @@ test('--duration 能在时长明显更近时决胜歧义', async () => {
 })
 
 test('两个候选一样近时不瞎猜，仍报歧义', async () => {
-  const { pickUnique } = await import('../src/music/lyric-cmd.ts')
+  const { pickUnique } = await import('./legacy/music/lyric-cmd.ts')
   const candidates = pickLyricCandidates(
     [track('1', 'Cry For Me', ['Echo艾歌'], 301300), track('2', 'Cry For Me', ['DJ阿哲'], 301500)],
     { title: 'Cry For Me', durationMs: 301400 },
@@ -140,7 +140,7 @@ test('两个候选一样近时不瞎猜，仍报歧义', async () => {
 
 test('--json 真的能拿到正文（它曾被 main.ts 当全局标志剥掉）', async () => {
   const { parseCommandArgs } = await import('../src/core/command.ts')
-  const { musicCommands } = await import('../src/music/commands.ts')
+  const { musicCommands } = await import('./legacy/music/commands.ts')
   const cmd = musicCommands.find((c) => c.name === 'music lyric')!
   // 命令自己声明了 --json，入口才该把它补回来
   assert.ok(cmd.options?.json, 'music lyric 必须自己声明 --json，否则永远收不到')
@@ -150,7 +150,7 @@ test('--json 真的能拿到正文（它曾被 main.ts 当全局标志剥掉）'
 
 test('入口会把命令声明的 --json 补回去（否则命令永远收不到）', async () => {
   const { restoreCommandFlags } = await import('../src/main.ts')
-  const { musicCommands } = await import('../src/music/commands.ts')
+  const { musicCommands } = await import('./legacy/music/commands.ts')
   const lyric = musicCommands.find((c) => c.name === 'music lyric')!
   const noJson = musicCommands.find((c) => c.name === 'music get')!
 

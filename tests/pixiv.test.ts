@@ -9,8 +9,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cookieDigest, pageUrls, type IllustDetail } from '../src/pixiv/api.ts'
-import { pixivCommands } from '../src/pixiv/commands.ts'
+import { cookieDigest, pageUrls, type IllustDetail } from './legacy/pixiv/api.ts'
+import { pixivCommands } from './legacy/pixiv/commands.ts'
 import { parseCommandArgs } from '../src/core/command.ts'
 
 function detail(over: Partial<IllustDetail> = {}): IllustDetail {

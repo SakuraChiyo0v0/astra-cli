@@ -7,17 +7,21 @@
  * KNOWN_CORE_TO_DOMAIN 是还没拆完的老账。0.58.0 已经清零：doctor / login 的分域内容
  * 由领域在 manifest 里提供，B 站画质表下沉到 core。**只许删、不许加**。
  *
- * 懒加载另外一条约束：只有 `src/domains.ts` 能 import 领域的 manifest，而且必须是动态 `import()`
+ * 懒加载另外一条约束：只有生产和兼容登记表能 import 各自的 manifest，而且必须是动态 `import()`
  * —— 任何一处静态 import 都会让「只加载一个领域」退化成全量加载。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { DOMAINS } from '../src/domains.ts'
+import { DOMAINS } from './fixtures/compat-domains.ts'
+import { DOMAINS as CORE } from '../src/domains.ts'
 import type { DomainModule } from '../src/core/domain.ts'
 
 const SRC = path.resolve('src')
+const LEGACY = path.resolve('tests/legacy')
+const TOPS = [SRC, LEGACY]
+const COMPAT = path.resolve('tests/fixtures/compat-domains.ts')
 const IMPORT = /(?:^|\n)\s*(?:import|export)\b[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|import\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g
 
 const KNOWN_CORE_TO_DOMAIN = new Set<string>([])
@@ -35,13 +39,14 @@ function walk(dir: string): string[] {
 
 /** `src/<top>/...` 的 top；根目录下的文件（main.ts / domains.ts）返回 null。 */
 function topOf(abs: string): string | null {
-  const rel = path.relative(SRC, abs).split(path.sep)
+  const root = abs.startsWith(LEGACY + path.sep) ? LEGACY : SRC
+  const rel = path.relative(root, abs).split(path.sep)
   return rel.length > 1 ? rel[0]! : null
 }
 
 function edges(): { from: string; fromTop: string; toTop: string }[] {
   const out: { from: string; fromTop: string; toTop: string }[] = []
-  for (const file of walk(SRC)) {
+  for (const file of TOPS.flatMap(walk)) {
     const fromTop = topOf(file)
     if (fromTop === null) continue
     const text = readFileSync(file, 'utf8')
@@ -56,7 +61,12 @@ function edges(): { from: string; fromTop: string; toTop: string }[] {
 }
 
 test('每个领域目录都在登记表里，登记表里的都有目录', () => {
-  const dirs = readdirSync(SRC).filter((n) => n !== 'core' && statSync(path.join(SRC, n)).isDirectory()).sort()
+  const folders = (dir: string) => readdirSync(dir)
+    .filter((n) => n !== 'core' && statSync(path.join(dir, n)).isDirectory()).sort()
+  assert.deepEqual(folders(SRC), ['auth', 'schedule'])
+  assert.deepEqual(CORE.map(d => d.name).sort(), folders(SRC))
+  assert.equal(folders(LEGACY).length, 27)
+  const dirs = TOPS.flatMap(folders).sort()
   assert.deepEqual(DOMAINS.map((d) => d.name).sort(), dirs)
 })
 
@@ -90,15 +100,26 @@ test('登记名与清单 name 一致', async () => {
   assert.deepEqual(mods.map((m) => m.name), DOMAINS.map((d) => d.name))
 })
 
-test('懒加载：只有 domains.ts 引用 manifest，且只用动态 import()', () => {
+test('懒加载：只有生产和兼容登记表引用 manifest，且只用动态 import()', () => {
   const STATIC = /(?:^|\n)\s*(?:import|export)\b[^'"]*?from\s*['"](\.{1,2}\/[^'"]*manifest\.ts)['"]/g
   const DYNAMIC = /import\(\s*['"](\.{1,2}\/[^'"]*manifest\.ts)['"]\s*\)/g
   const bad: string[] = []
-  for (const file of [...walk(SRC), path.join(SRC, 'main.ts'), path.join(SRC, 'domains.ts')]) {
+  for (const file of [...TOPS.flatMap(walk), COMPAT]) {
     const rel = path.relative(SRC, file).split(path.sep).join('/')
     const text = readFileSync(file, 'utf8')
     for (const m of text.matchAll(STATIC)) bad.push(`${rel} 静态 import ${m[1]}`)
-    if (rel !== 'domains.ts') for (const m of text.matchAll(DYNAMIC)) bad.push(`${rel} 动态 import ${m[1]}（只有 domains.ts 能加载领域）`)
+    if (rel !== 'domains.ts' && file !== COMPAT) for (const m of text.matchAll(DYNAMIC)) bad.push(`${rel} 动态 import ${m[1]}（只有登记表能加载领域）`)
   }
   assert.deepEqual([...new Set(bad)], [])
+})
+
+test('生产源码不允许导入测试夹具，包含顶层文件和类型依赖', () => {
+  const bad: string[] = []
+  for (const file of walk(SRC)) {
+    for (const match of readFileSync(file, 'utf8').matchAll(IMPORT)) {
+      const target = path.resolve(path.dirname(file), match[1] ?? match[2]!)
+      if (!target.startsWith(SRC + path.sep)) bad.push(path.relative(SRC, file) + ' -> ' + path.relative(SRC, target))
+    }
+  }
+  assert.deepEqual(bad, [])
 })

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { awemeRow, isoTs } from '../src/douyin/db.ts'
-import { syncList, withRetry } from '../src/douyin/lists.ts'
+import { awemeRow, isoTs } from './legacy/douyin/db.ts'
+import { syncList, withRetry } from './legacy/douyin/lists.ts'
 import type { Database } from '../src/core/db/index.ts'
 
 function item(over: Record<string, unknown> = {}) {

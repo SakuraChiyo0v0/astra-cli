@@ -7,10 +7,10 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { musicCommands } from '../src/music/commands.ts'
-import { biliCommands } from '../src/bili/commands.ts'
-import { mediaCommands } from '../src/media/commands.ts'
-import { vrCommands } from '../src/vr/commands.ts'
+import { musicCommands } from './legacy/music/commands.ts'
+import { biliCommands } from './legacy/bili/commands.ts'
+import { mediaCommands } from './legacy/media/commands.ts'
+import { vrCommands } from './legacy/vr/commands.ts'
 
 const all = [...musicCommands, ...biliCommands, ...mediaCommands, ...vrCommands]
 

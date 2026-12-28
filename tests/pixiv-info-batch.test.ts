@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mapLimit } from '../src/pixiv/commands.ts'
+import { mapLimit } from './legacy/pixiv/commands.ts'
 
 test('mapLimit 保持入参顺序', async () => {
   const items = [5, 1, 3, 2, 4]

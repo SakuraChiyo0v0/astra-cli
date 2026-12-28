@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { audioMimeOf, buildPayloadContainer, filterCloudSongs, guessFromFileName, humanBytes, listCloudWith, mapCloudSong, parsePayloadContainer, sanitizeFileName } from '../src/music/cloud.ts'
+import { audioMimeOf, buildPayloadContainer, filterCloudSongs, guessFromFileName, humanBytes, listCloudWith, mapCloudSong, parsePayloadContainer, sanitizeFileName } from './legacy/music/cloud.ts'
 
 test('普通行：取 songId / 歌名 / 歌手 / 大小 / 时间', () => {
   const song = mapCloudSong({

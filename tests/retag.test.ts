@@ -54,7 +54,7 @@ async function audioHash(file: string): Promise<string> {
 }
 
 test('找不到文件时给出可读原因，不抛异常', async () => {
-  const { planRetag } = await import('../src/music/retag.ts')
+  const { planRetag } = await import('./legacy/music/retag.ts')
   const plan = await planRetag({
     tracks: [{
       platform: 'netease', id: '1', title: '不存在的歌', artists: ['某人'], album: '某专辑',
@@ -73,7 +73,7 @@ test('曲库 id 与实际查到的不一致时跳过，绝不搬进陌生歌手�
   // 实测过的事故：随手编的 id 999001 在网易云是 Anouar Brahem 的《Claquem les voiles》。
   // 曲库记录过期（改过名、手改过、从别的机器搬来的库）时，
   // 不看一眼就会把用户的文件搬进一个完全不相干的歌手目录。
-  const { planRetag } = await import('../src/music/retag.ts')
+  const { planRetag } = await import('./legacy/music/retag.ts')
   const file = placeFixture('tone.mp3', 'identity/旧/01 对不上.mp3')
   const plan = await planRetag({
     tracks: [{
@@ -93,7 +93,7 @@ test('曲库 id 与实际查到的不一致时跳过，绝不搬进陌生歌手�
 })
 
 test('两首歌算出同一目标路径 -> 整批拒绝', async () => {
-  const { planRetag } = await import('../src/music/retag.ts')
+  const { planRetag } = await import('./legacy/music/retag.ts')
   // 同一个标题、同一个专辑、同样的歌手 —— 模板渲染出来必然相同
   const track = (id: string, file: string) => ({
     platform: 'netease', id, title: '同名歌', artists: ['同一人'], album: '同一专辑',
@@ -110,9 +110,9 @@ test('两首歌算出同一目标路径 -> 整批拒绝', async () => {
 })
 
 test('目标位置已有不认识的同名文件 -> 不覆盖，报冲突', async () => {
-  const { planRetag } = await import('../src/music/retag.ts')
+  const { planRetag } = await import('./legacy/music/retag.ts')
   // 先把"占位文件"放到模板会算出来的位置上
-  const { renderTemplate } = await import('../src/music/paths.ts')
+  const { renderTemplate } = await import('./legacy/music/paths.ts')
   const { getConfig } = await import('../src/core/config.ts')
   const relative = renderTemplate(getConfig('music.template'), {
     artist: '占有者', artist_list: '占有者', albumartist: '占有者', primary_artist: '占有者',
@@ -136,8 +136,8 @@ test('目标位置已有不认识的同名文件 -> 不覆盖，报冲突', asyn
 })
 
 test('已经符合规则的文件判为 unchanged，不进迁移清单', async () => {
-  const { planRetag } = await import('../src/music/retag.ts')
-  const { renderTemplate } = await import('../src/music/paths.ts')
+  const { planRetag } = await import('./legacy/music/retag.ts')
+  const { renderTemplate } = await import('./legacy/music/paths.ts')
   const { getConfig } = await import('../src/core/config.ts')
   // 先按当前模板算出正确位置，把文件放那儿
   const relative = renderTemplate(getConfig('music.template'), {
@@ -159,7 +159,7 @@ test('已经符合规则的文件判为 unchanged，不进迁移清单', async (
 })
 
 test('执行后：文件搬到新位置，音频字节一个都没变', async () => {
-  const { planRetag, executeRetag } = await import('../src/music/retag.ts')
+  const { planRetag, executeRetag } = await import('./legacy/music/retag.ts')
   // 放进一个旧规则的路径（直接用歌手名目录，不是 albumartist 规则）
   const oldPath = placeFixture('tone.mp3', '旧目录/旧专辑/01 旧歌.mp3')
   const beforeAudio = await audioHash(oldPath)
@@ -185,7 +185,7 @@ test('执行后：文件搬到新位置，音频字节一个都没变', async ()
 })
 
 test('写标签不动音频：文件整体哈希会变（标签变了），但音频载荷哈希不变', async () => {
-  const { planRetag, executeRetag } = await import('../src/music/retag.ts')
+  const { planRetag, executeRetag } = await import('./legacy/music/retag.ts')
   const file = placeFixture('tone.flac', 'tags/专辑/01 标签歌.flac')
   const wholeBefore = sha256(file)
   const audioBefore = await audioHash(file)
@@ -208,7 +208,7 @@ test('写标签不动音频：文件整体哈希会变（标签变了），但�
 })
 
 test('搬文件时同名的 .lrc 跟着走', async () => {
-  const { planRetag, executeRetag } = await import('../src/music/retag.ts')
+  const { planRetag, executeRetag } = await import('./legacy/music/retag.ts')
   const file = placeFixture('tone.mp3', 'lyric/旧/01 带歌词.mp3')
   const lrc = file.replace(/\.mp3$/, '.lrc')
   writeFileSync(lrc, '[00:01.00]歌词第一行\n')
@@ -233,7 +233,7 @@ test('搬文件时同名的 .lrc 跟着走', async () => {
 })
 
 test('写标签真的改坏音频时，执行会中止且不留下损坏的文件', async () => {
-  const { planRetag, executeRetag } = await import('../src/music/retag.ts')
+  const { planRetag, executeRetag } = await import('./legacy/music/retag.ts')
   const file = placeFixture('tone.flac', 'guard/专辑/01 保护.flac')
   const original = readFileSync(file)
 
@@ -262,8 +262,8 @@ test('写标签真的改坏音频时，执行会中止且不留下损坏的文�
 })
 
 test('曲库记录跟着更新，`have` 不会报文件缺失', async () => {
-  const { planRetag, executeRetag } = await import('../src/music/retag.ts')
-  const { saveTrack, findTrack } = await import('../src/music/library.ts')
+  const { planRetag, executeRetag } = await import('./legacy/music/retag.ts')
+  const { saveTrack, findTrack } = await import('./legacy/music/library.ts')
   const file = placeFixture('tone.mp3', 'lib/旧/01 库歌.mp3')
   await saveTrack({
     platform: 'netease', id: '801', title: '库歌', artists: ['库歌手'], album: '库专辑',
@@ -280,7 +280,7 @@ test('曲库记录跟着更新，`have` 不会报文件缺失', async () => {
 })
 
 test('大小写不同但同一文件的两个目标，在 Windows/macOS 上算冲突', async () => {
-  const { planRetag } = await import('../src/music/retag.ts')
+  const { planRetag } = await import('./legacy/music/retag.ts')
   const track = (id: string, title: string, file: string) => ({
     platform: 'netease', id, title, artists: ['同一人'], album: '同一专辑',
     durationMs: 1000, path: file, format: 'mp3' as const, quality: '320k' as const,
@@ -301,7 +301,7 @@ test('大小写不同但同一文件的两个目标，在 Windows/macOS 上算�
 })
 
 test('重写标签时优先用同目录的同步歌词，别把纯文本原样写回去', async () => {
-  const { syncedLyricsFor } = await import('../src/music/retag.ts')
+  const { syncedLyricsFor } = await import('./legacy/music/retag.ts')
   const audio = placeFixture('tone.flac', 'lyr/song.flac')
   const base = path.join(musicDir, 'lyr/song')
 

@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mapReply, type RawReply } from '../src/bili/comments.ts'
+import { mapReply, type RawReply } from './legacy/bili/comments.ts'
 
 const raw: RawReply = {
   rpid: 123456789,

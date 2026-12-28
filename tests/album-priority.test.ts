@@ -13,7 +13,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { albumTypeRank, deservesReassign, pickOwnerAlbum, preferredAlbum, type AlbumCandidate } from '../src/music/album-priority.ts'
+import { albumTypeRank, deservesReassign, pickOwnerAlbum, preferredAlbum, type AlbumCandidate } from './legacy/music/album-priority.ts'
 
 const album = (over: Partial<AlbumCandidate> = {}): AlbumCandidate => ({
   id: 'x',

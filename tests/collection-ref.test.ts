@@ -10,7 +10,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseCollectionRef, assertCollectionRef } from '../src/bili/collection.ts'
+import { parseCollectionRef, assertCollectionRef } from './legacy/bili/collection.ts'
 
 test('合集：三种写法都认', async () => {
   // 1. 纯 sid 简写（v0.12.0 前会 -503 的那种）
@@ -70,7 +70,7 @@ test('三个入口对 ref 的接受/拒绝集合必须一致', async () => {
   // **同一个输入在三个入口上是被接受还是被拒绝，必须完全一致**。
   // 输入先落到"发起网络请求"那一步 —— 用 AbortSignal 把它掐掉，
   // 于是"解析通过"表现为一个 abort/网络类错误，"解析失败"表现为输入校验错误。
-  const { biliCommands } = await import('../src/bili/commands.ts')
+  const { biliCommands } = await import('./legacy/bili/commands.ts')
   const commands = ['bili collection', 'bili bulk', 'bili subscribe add'] as const
   const inputs = [
     'season:1049571',

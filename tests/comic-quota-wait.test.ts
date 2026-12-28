@@ -10,8 +10,8 @@ import path from 'node:path'
 
 process.env.ASTRA_HOME = mkdtempSync(path.join(tmpdir(), 'astra-comic-wait-'))
 
-const { withQuotaWait, MAX_QUOTA_WAITS } = await import('../src/comic/jobs.ts')
-const { QuotaError } = await import('../src/comic/sources/types.ts')
+const { withQuotaWait, MAX_QUOTA_WAITS } = await import('./legacy/comic/jobs.ts')
+const { QuotaError } = await import('./legacy/comic/sources/types.ts')
 
 function fakeClock() {
   let t = Date.parse('2026-11-10T01:00:00Z')

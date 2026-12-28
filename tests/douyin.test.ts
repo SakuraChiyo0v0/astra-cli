@@ -3,11 +3,11 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { signQuery, parseCookies, uifidFromCookie, randomUifid, cookieHeader } from '../src/douyin/sign.ts'
-import { parseCookieInput } from '../src/douyin/auth.ts'
-import { normalizeAweme, pickGear, summarizeGears, originalImageUrl, type Gear } from '../src/douyin/model.ts'
-import { sanitizeTitle, baseName, videoPath, imagePath, findExisting } from '../src/douyin/paths.ts'
-import { commandGroup, groupCommands } from '../src/main.ts'
+import { signQuery, parseCookies, uifidFromCookie, randomUifid, cookieHeader } from './legacy/douyin/sign.ts'
+import { parseCookieInput } from './legacy/douyin/auth.ts'
+import { normalizeAweme, pickGear, summarizeGears, originalImageUrl, type Gear } from './legacy/douyin/model.ts'
+import { sanitizeTitle, baseName, videoPath, imagePath, findExisting } from './legacy/douyin/paths.ts'
+import { commandGroup, groupCommands } from './fixtures/compat-host.ts'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -174,9 +174,9 @@ test('sanitizeTitle：去话题、去表情、去非法字符、截断 24 字', 
 test('落盘命名：id 打头 + 标题，图文进子目录', () => {
   const item = normalizeAweme(RAW)
   assert.equal(baseName(item), '7691654649154572543 旦巴坚参演唱的经典民歌')
-  assert.equal(videoPath('/视频', item), '/视频/7691654649154572543 旦巴坚参演唱的经典民歌.mp4')
-  assert.equal(imagePath('/视频/x', 0, 'https://p3.example/a.jpeg'), '/视频/x/01.jpg')
-  assert.equal(imagePath('/视频/x', 11, 'https://p3.example/b.webp'), '/视频/x/12.webp')
+  assert.equal(videoPath('/视频', item), path.join('/视频', '7691654649154572543 旦巴坚参演唱的经典民歌.mp4'))
+  assert.equal(imagePath('/视频/x', 0, 'https://p3.example/a.jpeg'), path.join('/视频', 'x', '01.jpg'))
+  assert.equal(imagePath('/视频/x', 11, 'https://p3.example/b.webp'), path.join('/视频', 'x', '12.webp'))
 })
 
 test('findExisting：按 id 前缀认出已下载的别的标题', () => {
@@ -200,7 +200,7 @@ test('normalizeAweme：标题里的换行压成空格', () => {
 })
 
 test('收藏夹与收藏作品分开，识别空列表、分页和登录失效', async () => {
-  const { parseFolderPage } = await import('../src/douyin/api.ts')
+  const { parseFolderPage } = await import('./legacy/douyin/api.ts')
   assert.deepEqual(parseFolderPage({ status_code: 0, total_number: 0, collects_list: null, has_more: false }),
     { total: 0, folders: [], nextCursor: null })
   const page = parseFolderPage({ status_code: 0, cursor: 20, has_more: 1, total_number: 21,

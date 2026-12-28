@@ -60,10 +60,8 @@ async function build(version: string, dependencies: Record<string, string> = {})
   const pending = buffer(tar)
   tar.entry({ name: 'plugin.json' }, JSON.stringify(manifest))
   tar.entry({ name: 'commands.json' }, commands)
-  tar.entry(
-    { name: 'dist/index.mjs' },
-    'export default {handlers:{root(){return {data:' + JSON.stringify(version) + '}}}}',
-  )
+  const source = 'export default {handlers:{root(){return {data:' + JSON.stringify(version) + '}}}}'
+  tar.entry({ name: 'dist/index.mjs' }, source)
   tar.finalize()
   const bytes = gzipSync(await pending)
   const ref = {
@@ -72,6 +70,7 @@ async function build(version: string, dependencies: Record<string, string> = {})
     bytes: bytes.length,
     sha256: hash(bytes),
     commandsSha256: hash(commands),
+    files: [hash(JSON.stringify(manifest)), hash(commands), hash(source)],
     requires,
     url:
       'https://github.com/' +
@@ -132,6 +131,16 @@ function setup() {
   return { tmp, offline, use, run }
 }
 const active = () => pluginCommands(snapshot(), host)
+
+test('签名包必须覆盖安装后的入口和清单，拒绝任意缺少文件摘要的归档', async (t) => {
+  const { tmp, offline, use, run } = setup()
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  use(1, [], { packages: [{ ...first.ref, files: undefined }] })
+  await assert.rejects(run('search', '', { offline }), { code: 'PLUGIN_INTEGRITY' })
+  use(1, [], { packages: [{ ...first.ref, files: [...first.ref.files.slice(0, 2), hash('other')] }] })
+  await assert.rejects(run('install', 'alpha', { offline }), { code: 'PLUGIN_INTEGRITY' })
+  assert.equal(snapshot().generation, 0)
+})
 
 test('签名源只选择硬依赖可用的候选，显式指定版本不给用户换包', async (t) => {
   const { tmp, offline, use, run } = setup()
@@ -234,9 +243,13 @@ test('断线、过期、篡改和回放均不换代，断网可执行与回退',
   use(3, [], { packages: [{ ...first.ref, sha256: hash('other') }, second.ref] })
   await assert.rejects(run('update', 'alpha', { offline }), { code: 'PLUGIN_INTEGRITY' })
   let online = true
+  let previousChannel = true
   t.mock.method(globalThis, 'fetch', async (url: URL) => {
     if (!online) throw new Error('offline')
-    if (url.hostname === 'raw.githubusercontent.com') return new Response(signed(2))
+    if (url.hostname === 'raw.githubusercontent.com') {
+      assert.match(url.pathname,/\/stable\/registry\/stable\.json$/)
+      return new Response(previousChannel?signed(2):signed(3,[],{channel:'stable'}))
+    }
     assert.equal(url.href, second.ref.url)
     return new Response(
       new ReadableStream({
@@ -249,11 +262,15 @@ test('断线、过期、篡改和回放均不换代，断网可执行与回退',
       }),
     )
   })
+  await assert.rejects(run('update'), { code: 'PLUGIN_INTEGRITY' })
+  previousChannel = false
   await assert.rejects(run('update'), { code: 'PLUGIN_UPSTREAM', retryable: true })
   online = false
   assert.deepEqual(snapshot(), before)
   assert.equal((await active()[0]!.run({ values: {}, positionals: [], signal })).data, '1.0.0')
-  use(2)
+  use(4)
+  await assert.rejects(run('update', 'alpha', { offline }),{code:'PLUGIN_INDEX_REPLAY'})
+  use(3,[],{channel:'stable'})
   await run('update', 'alpha', { offline })
   await run('rollback', 'alpha', { to: '1.0.0' })
   assert.equal(snapshot().generation, 3)

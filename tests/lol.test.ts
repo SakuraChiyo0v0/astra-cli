@@ -4,9 +4,9 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fetchPlayerSnapshot, myParticipant, type LcuGame } from '../src/lol/bridge.ts'
-import { toMatchRow, tableName } from '../src/lol/db.ts'
-import { commandGroup, groupCommands } from '../src/main.ts'
+import { fetchPlayerSnapshot, myParticipant, type LcuGame } from './legacy/lol/bridge.ts'
+import { toMatchRow, tableName } from './legacy/lol/db.ts'
+import { commandGroup, groupCommands } from './fixtures/compat-host.ts'
 
 const PUUID = '87c61928-a300-5f37-98a4-acd69f25b2ca'
 

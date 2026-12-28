@@ -10,6 +10,22 @@
   ],
   "commands": [
     {
+      "command": "job legacy",
+      "summary": "核验历史任务的原版执行器，确认后仅用原版本恢复该任务",
+      "usage": "astra job legacy <完整任务 ID> [--confirm <完整任务 ID>]",
+      "options": {
+        "--confirm <value>": "重复完整任务 ID，确认按旧版规则恢复执行"
+      }
+    },
+    {
+      "command": "job abandon",
+      "summary": "显式放弃已停止的可恢复任务，保留记录且无法再恢复",
+      "usage": "astra job abandon <id> --confirm <id>",
+      "options": {
+        "--confirm <value>": "再次输入任务 id，确认放弃"
+      }
+    },
+    {
       "command": "mcp serve",
       "summary": "Serve Astra MCP over HTTPS",
       "usage": "astra mcp serve",
@@ -4580,7 +4596,7 @@
     },
     {
       "command": "plugin search",
-      "summary": "搜索官方签名预览索引或指定的本地索引",
+      "summary": "搜索官方签名索引或指定的本地索引",
       "usage": "astra plugin search [关键词]",
       "options": {
         "--offline <目录>": "从离线目录读取签名索引和包，使用与在线相同的校验"
@@ -4590,20 +4606,23 @@
       "command": "plugin doctor",
       "summary": "校验注册库、包摘要、兼容性和依赖",
       "usage": "astra plugin doctor [id]",
-      "options": {}
+      "options": {
+        "--migration": "核对切换前的活动任务和调度摘要，不输出参数或身份"
+      }
     },
     {
       "command": "plugin install",
-      "summary": "从官方预览源或指定的本地索引安装插件",
+      "summary": "从官方签名源或指定的本地索引安装插件",
       "usage": "astra plugin install <id>[@版本] | --preset <名称>",
       "options": {
         "--dry-run": "只预览变更与计划摘要",
         "--accept-plan <value>": "确认已核对的计划摘要",
-        "--service-read <allow|deny>": "只对当前 bili 与依赖组合开放或关闭精确授权的服务查询",
+        "--service-read <allow|deny>": "只对本次插件与依赖组合开放或关闭审核过的服务查询，仍需逐条授权",
         "--offline <目录>": "从离线目录读取签名索引和包，使用与在线相同的校验",
         "--preset <value>": "安装一组预设，不改变已安装项",
         "--disabled": "仅安装，不启用",
-        "--replace-legacy": "显式替换可迁移的旧领域，需核准计划"
+        "--replace-legacy": "显式替换可迁移的旧领域，需核准计划",
+        "--retain-legacy <0.93.0>": "迁移全量档案，验证并保留已停止任务的原执行器"
       }
     },
     {
@@ -4631,7 +4650,7 @@
       "options": {
         "--dry-run": "只预览变更与计划摘要",
         "--accept-plan <value>": "确认已核对的计划摘要",
-        "--service-read <allow|deny>": "只对当前 bili 与依赖组合开放或关闭精确授权的服务查询",
+        "--service-read <allow|deny>": "只对本次插件与依赖组合开放或关闭审核过的服务查询，仍需逐条授权",
         "--offline <目录>": "从离线目录读取签名索引和包，使用与在线相同的校验"
       }
     },
@@ -5111,7 +5130,7 @@
     {
       "key": "lol.pc-dump-dir",
       "description": "PC 上存放采集脚本和 JSON 的目录（正斜杠写法，scp 用）",
-      "default": "C:/LocalSpace/lol-dump",
+      "default": "",
       "secret": false,
       "accepts": "any"
     },
@@ -5200,14 +5219,14 @@
       "key": "notify.telegram_token",
       "description": "Telegram bot 令牌（建议改用环境变量 ASTRA_TELEGRAM_TOKEN）",
       "default": "",
-      "secret": false,
+      "secret": true,
       "accepts": "any"
     },
     {
       "key": "notify.webhook_url",
       "description": "通用 webhook：POST JSON {\"text\": \"...\"}；可用于 Slack/钉钉/自建服务",
       "default": "",
-      "secret": false,
+      "secret": true,
       "accepts": "any"
     },
     {

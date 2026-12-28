@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { trackFingerprint } from '../src/music/library.ts'
+import { trackFingerprint } from './legacy/music/library.ts'
 
 test('同一首歌的常见变化都归到同一指纹', () => {
   const base = trackFingerprint('アイドル', ['YOASOBI'], 213_233)

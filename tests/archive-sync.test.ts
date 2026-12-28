@@ -7,8 +7,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { SqliteConn, sqliteDialect } from '../src/core/db/sqlite.ts'
 import { migrate } from '../src/core/db/migrations.ts'
 import type { Database } from '../src/core/db/index.ts'
-import { syncArchive, toIso } from '../src/archive/sync.ts'
-import { archiveCommands } from '../src/archive/commands.ts'
+import { syncArchive, toIso } from './legacy/archive/sync.ts'
+import { archiveCommands } from './legacy/archive/commands.ts'
 
 function setup() {
   const dir = mkdtempSync(path.join(tmpdir(), 'astra-archive-'))

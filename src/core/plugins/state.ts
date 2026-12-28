@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { AstraError } from '../errors.ts'
 import { homePath } from '../paths.ts'
 import { decode, digest, hash, integrity, refSchema } from './format.ts'
+import { storageError } from './storage.ts'
 
 const installed = refSchema.extend({
   files: z.tuple([digest, digest, digest]),
@@ -16,6 +17,11 @@ export type Installed = z.infer<typeof installed>
 const bodySchema = z.object({
   packages: z.array(installed).max(256),
   biliService: digest.optional(),
+  serviceApprovals: z.record(refSchema.shape.id,digest).optional(),
+  retained: z.object({
+    version:z.literal('0.93.0'), tree:digest, instance:digest,
+    records:z.array(digest).max(20000),
+  }).strict().optional(),
   // 已被替换的旧领域，即使独立包被卸载，也不能悄悄回来。
   retired: z.array(refSchema.shape.id),
 }).strict()
@@ -122,8 +128,7 @@ export function commit(base: Snapshot, body: Body, actor: string, reason: string
     }
     return generation
   } catch (e) {
-    if (e instanceof AstraError) throw e
-    throw new AstraError('PLUGIN_STORAGE', '无法提交插件清单，请检查目录权限、可用空间、硬链接支持和锁')
+    throw storageError({ area: 'state' }, e)
   } finally {
     // 生效点已过，清理临时文件失败不能把已提交的更新报成失败。
     if (temp) try { rmSync(temp, { recursive: true, force: true }) } catch {}

@@ -12,7 +12,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { subtitleFits, toSrt } from '../src/bili/commands.ts'
+import { subtitleFits, toSrt } from './legacy/bili/commands.ts'
 
 const cuesEndingAt = (sec: number): { from: number; to: number; content: string }[] => [
   { from: 0, to: 1.5, content: '第一句' },

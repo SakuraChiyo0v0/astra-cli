@@ -20,7 +20,7 @@ before(async () => {
   process.env.ASTRA_HOME = mkdtempSync(path.join(tmpdir(), 'astra-sess-'))
   process.env.ASTRA_MUSIC_DIR = path.join(process.env.ASTRA_HOME!, 'music')
   sessions = await import('../src/core/sessions.ts')
-  const { DOMAINS } = await import('../src/domains.ts')
+  const { DOMAINS } = await import('./fixtures/compat-domains.ts')
   for (const d of DOMAINS) providers.push(...((await d.load()).sessions ?? []))
 })
 

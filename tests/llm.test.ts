@@ -6,8 +6,8 @@ import {
   normalizeSize,
   pickImagePayload,
   sanitizeErrorText,
-} from '../src/llm/api.ts'
-import { maskKey, normalizeBaseUrl, resolveProvider, upsertProvider, emptyStore } from '../src/llm/store.ts'
+} from './legacy/llm/api.ts'
+import { maskKey, normalizeBaseUrl, resolveProvider, upsertProvider, emptyStore } from './legacy/llm/store.ts'
 
 test('maskKey 只露前 4 后 2', () => {
   assert.equal(maskKey('sk-abcdefghijklmn'), 'sk-a…mn')
