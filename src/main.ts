@@ -390,6 +390,14 @@ const auditCmd: Command = {
 
 /** core 自带的顶层命令：不属于任何领域，总是在。 */
 const CORE_COMMANDS: Command[] = [
+  {
+    name: 'mcp serve', summary: 'Serve Astra MCP over HTTPS', usage: 'astra mcp serve', maxArgs: 0,
+    async run() {
+      const { serve } = await import('./mcp.ts')
+      await serve(version(), await allCommands(), route)
+      return { data: { transport: 'streamable-http' } }
+    },
+  },
   help, versionCmd, doctor, jobsCmd, jobCmd, configCmd, loginCmd, backupCmd, auditCmd, notifyTest, notifyProvidersCmd,
 ]
 
@@ -439,9 +447,9 @@ export function restoreCommandFlags(rawArgv: string[], command: Command, rest: s
 }
 
 export async function route(argv: string[]): Promise<{ command: Command; rest: string[] } | null> {
-  const words = argv.filter((a) => !a.startsWith('-'))
   const commands = await commandsFor(argv[0])
-  for (let n = Math.min(3, words.length); n > 0; n -= 1) {
+  const maxWords = Math.max(0, ...commands.map((c) => c.name.split(' ').length))
+  for (let n = Math.min(maxWords, argv.length); n > 0; n -= 1) {
     const head = argv.slice(0, n)
     if (head.some((a) => a.startsWith('-'))) continue
     const command = commands.find((c) => c.name === head.join(' '))
@@ -486,7 +494,7 @@ async function main(): Promise<number> {
   // 注意要**在这一步之后不再走"展示 help 命令自己"的分支**：
   // 重写完 args 就变成 `help bili`，那个分支会把 `help` 命令的说明吐出来，
   // 而不是 bili 的子命令清单。
-  const isGroupHelp = bare.length === 1 && (await commandGroup(bare[0]!))
+  const isGroupHelp = bare.length === 1 && (await commandGroup(bare[0]!)) && !(await route(bare))
   if (isGroupHelp) {
     args.splice(0, args.length, 'help', bare[0]!)
   }
@@ -538,7 +546,14 @@ async function main(): Promise<number> {
           })
         }
         const principal = hit.principal
-        setIdentity({ id: principal.id, kind: principal.kind, name: principal.name, source: bearer.source, tokenId: hit.tokenId })
+        setIdentity({ id: principal.id, kind: principal.kind, name: principal.name, source: bearer.source, tokenId: hit.tokenId,
+          // Sharing personal viewing history requires the exact query grant, never a wildcard.
+          readBiliHistory: principal.kind === 'service' && ['bili history stats', 'bili history search'].includes(routed.command.name)
+            && (await allowedPatterns(auth, principal)).includes(scopeOf(routed.command.name)),
+          // Only an explicit grant permits sharing the local library. Wildcards do not opt in.
+          readOwnerAssets: principal.kind === 'service' && ['lib stats', 'lib find', 'lib where'].includes(routed.command.name)
+            && (await allowedPatterns(auth, principal)).includes('assets.read-owner'),
+        })
         // 令牌只留在内存里：从环境删掉，子进程不会通过 /proc 继承到。
         setToken(bearer.token)
         delete process.env.ASTRA_TOKEN

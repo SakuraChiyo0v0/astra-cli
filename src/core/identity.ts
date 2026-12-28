@@ -23,6 +23,8 @@ export interface Identity {
   /** 令牌来源；`local` 表示没有令牌。 */
   source: 'env' | 'file' | 'local'
   tokenId?: string
+  readOwnerAssets?: boolean
+  readBiliHistory?: boolean
 }
 
 /** 没有令牌时的主体：本机使用者。 */

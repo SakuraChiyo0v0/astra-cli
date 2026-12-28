@@ -1,0 +1,95 @@
+import { describeCommand, type Command } from './command.ts'
+import { scopeOf, matchScope } from './auth.ts'
+
+// Restricted clients keep the original list even if their role has wildcard grants.
+// CLI mode requires a literal opt-in *and* the CLI scope for each command.
+export function cliMode(grants: string[]) {
+  return grants.includes('mcp.cli')
+}
+
+export const catalog = new Set(
+  `
+version db.ping lib.stats lib.find lib.where job jobs
+music.source.test music.search music.info music.have music.get music.charts music.comments music.lyric
+bili.search bili.info bili.popular bili.ranking bili.get bili.comments
+beatsaver.search beatsaver.info beatsaver.latest weather
+steam.wishlist steam.library epic.free vr.world vr.worlds.search
+lol.stats lol.rank lol.champions lol.history lol.player
+novel.search novel.info novel.get comic.search comic.info comic.get
+booth.search booth.item booth.shop pixiv.search pixiv.info pixiv.rank
+x.search x.tweet x.user douyin.hot douyin.info heybox.search hupu.find
+`
+    .trim()
+    .split(/\s+/),
+)
+const flags = new Set([
+  'limit',
+  'page',
+  'quality',
+  'platform',
+  'full',
+  'auto',
+  'active',
+  'domain',
+  'failed',
+  'items',
+  'audio-only',
+  'type',
+  'source',
+  'pick',
+  'volume',
+  'no-images',
+  'simplified',
+  'cbz',
+  'range',
+  'group',
+  'days',
+  'by',
+  'sort',
+  'id',
+  'hot',
+])
+export function permitted(pool: Command[], grants: string[]) {
+  const full = cliMode(grants)
+  return pool.filter((c) => {
+    if (c.hidden || c.name === 'mcp serve') return false
+    const scope = scopeOf(c.name)
+    return (full || catalog.has(scope)) && grants.some((g) => matchScope(g, scope))
+  })
+}
+export function discover(pool: Command[], query = '', offset = 0, full = false) {
+  const q = query.trim().toLowerCase()
+  if (!q) return { domains: [...new Set(pool.map((c) => c.name.split(' ')[0]))], count: pool.length }
+  const exact = pool.find((c) => c.name === q)
+  if (exact && full) return describeCommand(exact)
+  if (exact)
+    return describeCommand({
+      ...exact,
+      summary: exact.name === 'job' ? '查询任务进度' : exact.summary,
+      usage: exact.name === 'job' ? 'astra job <id>' : exact.usage.split(' [--')[0]!,
+      notes: undefined,
+      options: Object.fromEntries(Object.entries(exact.options ?? {}).filter(([k]) => flags.has(k))),
+    })
+  const found = pool.filter((c) =>
+    q.split(/\s+/).every((w) => (c.name + ' ' + c.summary).toLowerCase().includes(w)),
+  )
+  return {
+    total: found.length,
+    matches: found.slice(offset, offset + 10).map((c) => [c.name, !full && c.name === 'job' ? '查询任务进度' : c.summary]),
+    next: found.length > offset + 10 ? offset + 10 : undefined,
+  }
+}
+export function validateArgs(c: Command, args: string[], full = false) {
+  // In CLI mode parseCommandArgs is authoritative. Never let a global flag
+  // cause the CLI to dispatch a different command than the checked route.
+  if (full) return args.every(a => !a.includes('\0') && a !== '--help' && a !== '-h')
+  if (c.name === 'job' && args.some((a) => a === 'cancel' || a === 'resume')) return false
+  for (const a of args) {
+    if (/[\0\r\n]/.test(a)) return false
+    if (a.startsWith('-')) {
+      const key = a.slice(2)
+      if (!a.startsWith('--') || !flags.has(key) || !Object.hasOwn(c.options ?? {}, key)) return false
+    }
+  }
+  return true
+}

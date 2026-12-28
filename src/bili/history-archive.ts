@@ -67,8 +67,10 @@ export async function collect(fetchPage: (query: string) => Promise<Page>, water
   throw new AstraError('BILI_CURSOR','历史分页超过安全上限，未推进同步进度')
 }
 
-async function withArchive<T>(fn: (c: Conn, uid: string) => Promise<T>) {
-  if (currentIdentity().kind !== 'owner') throw new AstraError('FORBIDDEN','个人历史归档仅限所有者')
+async function withArchive<T>(mode: 'read' | 'sync', fn: (c: Conn, uid: string) => Promise<T>) {
+  const caller = currentIdentity()
+  if (caller.kind !== 'owner' && !(mode === 'read' && caller.kind === 'service' && caller.readBiliHistory))
+    throw new AstraError('FORBIDDEN','无权访问个人历史归档')
   const uid = loadBiliSession()?.uid
   if (!uid) throw new AstraError('NOT_LOGGED_IN','需要有账号标识的 B 站会话')
   const { conn } = await openDatabase()
@@ -79,7 +81,7 @@ const sync: Command = {
   name: 'bili history sync', summary: '增量保存观看历史，首次回填接口可见记录',
   usage: 'astra bili history sync [--full]', maxArgs: 0,
   options: { full: { type: 'boolean', description: '重新扫描可见历史，保留已归档数据' } },
-  run: ({ signal, values }) => withArchive(async (c,uid) => {
+  run: ({ signal, values }) => withArchive('sync', async (c,uid) => {
     const session = loadBiliSession()
     if (!session || (await fetchBiliAccount(session,signal)).uid !== uid)
       throw new AstraError('BILI_ACCOUNT','B 站登录失效或账号不匹配')
@@ -103,7 +105,7 @@ const sync: Command = {
 }
 const stats: Command = {
   name:'bili history stats', summary:'查看归档总量、时间范围和最近成功同步时间', usage:'astra bili history stats', maxArgs:0,
-  run:()=>withArchive(async(c,uid)=>{
+  run:()=>withArchive('read', async(c,uid)=>{
     const [summary] = await c.query('select count(*) as total,min(viewed_at) as earliest,max(viewed_at) as latest,count(extension_json) as imported,count(api_json) as online from bili_watch_history where uid=?',[uid])
     const [sync] = await c.query('select last_success,received from bili_watch_sync where uid=?',[uid])
     return { ...summary,sync:sync ?? null }
@@ -113,7 +115,7 @@ const search: Command = {
   name:'bili history search', summary:'按标题、作者或 BV 号查归档，不填关键词列最近记录',
   usage:'astra bili history search [关键词] [--limit 20]',
   options:{ limit:{type:'string',description:'1 到 200 条'} },
-  run:({positionals,values})=>withArchive(async(c,uid)=>{
+  run:({positionals,values})=>withArchive('read', async(c,uid)=>{
     const limit=Number(values.limit ?? 20)
     if(!Number.isInteger(limit)||limit<1||limit>200) throw invalidInput('limit 应为 1 到 200 的整数')
     const term='%'+positionals.join(' ').toLowerCase().replace(/[!%_]/g,'!$&')+'%'

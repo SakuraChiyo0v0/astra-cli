@@ -24,6 +24,9 @@ import { loadAllDomains } from '../domains-runtime.ts'
 function assetScope(alias = 'a'): { sql: string; params: unknown[] } {
   const identity = currentIdentity()
   if (identity.kind === 'owner') return { sql: '', params: [] }
+  if (identity.kind === 'service' && identity.readOwnerAssets) {
+    return { sql: ` and (${alias}.owner in (?, 'owner') or ${alias}.visibility = 'public')`, params: [identity.name] }
+  }
   return { sql: ` and (${alias}.owner = ? or ${alias}.visibility = 'public')`, params: [identity.name] }
 }
 

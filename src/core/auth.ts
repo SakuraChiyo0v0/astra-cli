@@ -444,7 +444,7 @@ export function auditGrants(
 } {
   const visible = commands.filter((c) => !c.hidden).map((c) => scopeOf(c.name))
   const uncovered = visible.filter((scope) => !grants.some((g) => matchScope(g.pattern, scope)))
-  const unknownGrants = grants.filter((g) => g.pattern !== '*' && !visible.some((scope) => matchScope(g.pattern, scope)))
+  const unknownGrants = grants.filter((g) => g.pattern !== '*' && g.pattern !== 'assets.read-owner' && g.pattern !== 'mcp.cli' && !visible.some((scope) => matchScope(g.pattern, scope)))
   return { uncovered, unknownGrants, totalCommands: visible.length, totalGrants: grants.length }
 }
 

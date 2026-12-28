@@ -10,6 +10,12 @@
   ],
   "commands": [
     {
+      "command": "mcp serve",
+      "summary": "Serve Astra MCP over HTTPS",
+      "usage": "astra mcp serve",
+      "options": {}
+    },
+    {
       "command": "help",
       "summary": "列出所有命令（给 AI 读的说明书）",
       "usage": "astra help [命令前缀]",
