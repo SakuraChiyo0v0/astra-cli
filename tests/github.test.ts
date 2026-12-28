@@ -137,9 +137,11 @@ test('巡检按工作流保留最新结果，区分读取失败，正确映射�
     if (path.includes('/dependabot/')) throw new AstraError('GH_403', 'forbidden')
     if (path.includes('/compare/')) return { ahead_by: 8, behind_by: 3 }
     if (path.includes('/jobs?')) return { jobs: [{ name: 'build', conclusion: 'failure', steps: [{ name: 'test', conclusion: 'failure' }] }] }
-    if (path.includes('/actions/runs?')) return { workflow_runs: [
-      { workflow_id: 1, conclusion: 'success' }, { workflow_id: 1, conclusion: 'failure' },
-      { workflow_id: 2, id: 3, conclusion: 'failure' },
+    if (path.includes('/commits?')) return [{ sha: 'head' }]
+    if (path.includes('/actions/workflows?')) return { workflows: [workflow(1), workflow(2)] }
+    if (path.includes('/actions/runs?')) return { total_count: 3, workflow_runs: [
+      run(1, 'head', 'success'), run(1, 'old', 'failure'),
+      run(2, 'head', 'failure'),
     ] }
     return { ...repo(1), parent: repo(2) }
   })
@@ -152,4 +154,99 @@ test('巡检按工作流保留最新结果，区分读取失败，正确映射�
   assert.equal(item.ci?.length, 2)
   assert.equal(item.alerts, null)
   assert.equal(item.unavailable?.dependabot, 'GH_403')
+  assert.equal(item.coverage.state, 'failed')
+  assert.equal(item.dependabot, 'permission_denied')
+  assert.equal(result.data.report.findings[0]?.priority, 'P1')
+})
+
+function workflow(id: number, name = 'CI', state = 'active') {
+  return { id, name, state, path: '.github/workflows/' + name + '.yml' }
+}
+
+function run(id: number, sha = 'head', conclusion: string | null = 'success') {
+  return { workflow_id: id, id: id + 1, head_branch: 'main', head_sha: sha, name: 'CI',
+    status: conclusion ? 'completed' : 'in_progress', conclusion, event: 'push', html_url: 'https://example.org/run' }
+}
+
+function response(path: string, workflows = [workflow(1)], runs = [run(1)], other = runs) {
+  if (path.includes('/commits?')) return [{ sha: 'head' }]
+  if (path.includes('/actions/workflows?')) return { total_count: workflows.length, workflows }
+  if (path.includes('/actions/runs?')) {
+    const rows = path.includes('&branch=') ? runs : other
+    return { total_count: rows.length, workflow_runs: rows }
+  }
+  if (path.includes('/dependabot/')) return []
+  return repo(1)
+}
+
+test('区分旧失败、旧成功、已移除、未运行、停用、部分覆盖和发布专用工作流', async t => {
+  const db = await setup(t)
+  const scenarios = [
+    { workflows: [], runs: [run(1, 'old')], state: 'no_workflows' },
+    { workflows: [workflow(1, 'CI', 'disabled_manually')], runs: [], state: 'disabled' },
+    { workflows: [workflow(1)], runs: [], state: 'never_run' },
+    { workflows: [workflow(1)], runs: [run(1, 'old', 'failure')], state: 'stale' },
+    { workflows: [workflow(1)], runs: [run(1, 'old')], state: 'stale' },
+    { workflows: [workflow(1)], runs: [run(1, 'head', null)], state: 'pending' },
+    { workflows: [workflow(1)], runs: [run(1, 'head', 'cancelled')], state: 'incomplete' },
+    { workflows: [workflow(1), workflow(2)], runs: [run(2)], state: 'partial' },
+    { workflows: [workflow(1, 'Release')], runs: [], other: [run(1)], state: 'no_default_runs', kind: 'release_only' },
+    { workflows: [workflow(1, 'pages-build-deployment')], runs: [], other: [run(1, 'old')], state: 'no_default_runs', kind: 'deployment_only' },
+    { workflows: [workflow(1, 'Contribution Snake')], runs: [run(1)], state: 'auxiliary_only', kind: 'automation_only' },
+  ]
+  for (const s of scenarios) {
+    const get = mock(path => response(path, s.workflows, s.runs, s.other))
+    const { data: { items } } = await monitor(db, get, ['org/project1'], 1, false)
+    const item = items[0]!
+    assert.ok('coverage' in item)
+    assert.equal(item.coverage.state, s.state)
+    if (s.kind) assert.equal(item.coverage.purpose, s.kind)
+    assert.equal(item.failures.length, 0)
+    assert.equal(item.notified, false)
+  }
+})
+
+test('全账号翻页去重、单仓异常隔离、按优先级排序', async t => {
+  const db = await setup(t)
+  let pages = 0
+  const get = mock(path => {
+    if (path.startsWith('user/repos?')) {
+      pages++
+      assert.match(path, /affiliation=owner.*per_page=100/)
+      return pages === 1 ? Array.from({ length: 100 }, (_, i) => repo(i)) : [repo(99), repo(100)]
+    }
+    const n = Number(path.match(/project(\d+)/)?.[1])
+    if (n === 2) throw new AstraError('GH_404', 'gone')
+    if (path.includes('/dependabot/')) {
+      if (n === 1) throw new AstraError('GH_ALERTS_DISABLED', 'disabled')
+      if (n === 100) return [{ number: 1, security_advisory: { severity: 'high' } }]
+    }
+    if (path === 'repos/org/project' + n) return { ...repo(n), archived: n === 0 }
+    return response(path)
+  })
+  const { data } = await monitor(db, get, [], 3, false, true)
+  assert.equal(pages, 2)
+  assert.equal(data.report.total, 101)
+  assert.equal(data.failed, 1)
+  assert.equal(data.report.ci.success, 100)
+  assert.deepEqual(data.report.dependabot, { archived: 1, disabled: 1, clear: 97, alerts: 1 })
+  assert.equal(data.report.findings[0]?.repo, 'org/project100')
+  assert.equal(data.report.findings[0]?.priority, 'P1')
+})
+
+test('公开模式不请求 Dependabot，限流后不继续消耗请求', async t => {
+  const db = await setup(t)
+  db.account = 'public:1'
+  let calls = 0
+  const get = mock(path => {
+    calls++
+    if (path.includes('/commits?')) throw new AstraError('GH_RATE_LIMIT', 'limit')
+    return response(path)
+  })
+  const { data } = await monitor(db, get, ['org/a', 'org/b', 'org/c'], 3, false)
+  assert.equal(calls, 4)
+  assert.equal(data.failed, 1)
+  assert.equal(data.report.dependabot.auth_required, 2)
+  assert.equal(data.report.ci.unknown, 2)
+  assert.equal(data.items[2]?.error, 'GH_RATE_LIMIT')
 })

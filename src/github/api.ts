@@ -39,12 +39,21 @@ export function client(signal: AbortSignal): Get {
     } catch (err) {
       signal.throwIfAborted()
       // 不透传子进程的命令行、环境或上游错误正文。
-      const e = err as { code?: string; stderr?: string; killed?: boolean }
+      const e = err as { code?: string; stderr?: string; stdout?: string; killed?: boolean }
       const msg = e.stderr ?? ''
       if (e.code === 'ENOENT') throw new AstraError('GH_MISSING', '找不到 gh', { exitCode: 3, hint: '请安装 GitHub CLI 并执行 gh auth login' })
       if (/HTTP 401|gh auth login|GH_TOKEN/i.test(msg)) throw new AstraError('GH_AUTH', 'GitHub 登录不可用', { exitCode: 3, hint: '在运行 Astra 的环境检查 gh auth status' })
       const status = /HTTP (\d{3})/.exec(msg)?.[1]
       const limited = /rate limit|HTTP 429/i.test(msg)
+      if (!limited && status === '403' && path.includes('/dependabot/alerts')) {
+        const detail = msg + '\n' + (e.stdout ?? '')
+        if (/Dependabot alerts are disabled/i.test(detail)) {
+          throw new AstraError('GH_ALERTS_DISABLED', '仓库未启用 Dependabot 告警', { exitCode: 5 })
+        }
+        if (/not available for archived repositories/i.test(detail)) {
+          throw new AstraError('GH_ARCHIVED', '归档仓库不提供 Dependabot 告警', { exitCode: 5 })
+        }
+      }
       throw new AstraError(limited ? 'GH_RATE_LIMIT' : status ? 'GH_' + status : 'GH_REQUEST',
         limited ? 'GitHub 请求限流' : e.killed ? 'gh 超时或输出过大' : 'GitHub 读取失败' + (status ? ' HTTP ' + status : ''), {
           exitCode: 5, retryable: limited || !status || status.startsWith('5'),

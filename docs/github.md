@@ -39,11 +39,29 @@ astra github watch remove owner/repo --event issue
 ```sh
 astra github monitor
 astra github monitor owner/repo owner/fork
+astra github monitor --all
+astra github monitor --all --table
 astra schedule add github-watch --disabled --every 6h --cmd "github watch run --notify"
 astra schedule add github-picks --disabled --every 24h --cmd "github discover --limit 3 --notify"
 astra schedule add github-ci --disabled --every 6h --cmd "github monitor --notify"
 ```
 
-默认检查自己最近推送的 3 个仓库。按默认分支最近 50 次运行中每个工作流的最新状态判断 CI，最多展开 3 个异常运行的失败步骤。另列最多 100 条未关闭的 Dependabot 告警，Fork 比对双方默认分支。未授权或请求失败看 `unavailable` 和 `warnings`，空 CI 列表只说明采样范围内无运行。巡检只在显式要求通知且异常摘要变化时推送。
+默认检查最近推送的 3 个仓库，`--limit` 可取 1 至 10。指定仓库时最多 10 个。`--all` 以每页 100 个仓库遍历当前账号拥有的可见仓库，包括 Fork 和归档库，不能和仓库名或 `--limit` 混用。公开模式只查公开仓库。全量巡检建议在已登录 gh 的本地 CLI 上运行，匿名 API 配额和 MCP 超时可能限制扫描范围。枚举仓库失败时整条命令报错，单仓失败会保留其他结果，限流后停止新请求。
+
+### 如何看健康报告
+
+默认 JSON 的 `data.report` 给出仓库总数、失败数、归档数、最新提交有默认分支运行的仓库数、落后上游数、CI 和依赖告警状态分布。`priorities` 统计发现条数，同一仓库可有多条。`findings` 按下列优先级排列，`--table` 直接显示摘要与清单。
+
+| 优先级 | 含义 |
+|---|---|
+| P1 | 当前提交的工作流失败，或检出高危、严重依赖告警 |
+| P2 | 缺少检查、未覆盖当前提交、依赖告警关闭或无权读取、其他告警、巡检失败 |
+| P3 | 工作流用途待确认、空仓库、公开模式限制、Fork 差距等参考信息 |
+
+逐仓证据见 `data.items`。每个仓库读取默认分支最新 SHA、工作流定义及最近 50 次默认分支运行。每个工作流保留最新一次，只有活动工作流且 SHA 一致的记录才计入当前结果。历史失败不触发新告警，过期成功不计为通过。按名称和文件路径推断用途，不能证明任务内部实际执行了测试。
+
+- `coverage.state` 区分空仓库、无工作流、全部停用、从未运行、仅其他分支或标签运行、旧提交、部分覆盖、进行中、失败、取消等未通过状态和成功。仅有辅助任务通过时为 `auxiliary_only`。没有默认分支记录时，`otherRun` 展示最近一次其他运行及 SHA 是否匹配。采样有截断时 `truncated=true`，不能推断更早的历史。
+- `dependabot` 区分已关闭、归档、权限不足、需要登录、限流、未知、无告警和存在告警。只有成功读取且列表为空才是 `clear`，最多取 100 条未关闭告警。读取失败详见 `unavailable`。Fork 比较双方默认分支，落后数量不代表必须同步。
+- 巡检默认不推送。显式加 `--notify` 时仍仅通知发生变化的当前工作流失败、依赖告警和上游差距，最多展开 3 个失败运行的步骤。覆盖缺口不会产生额外通知。
 
 定时示例需要另行启用 Astra 的 schedule tick。使用前检查 `astra notify providers`，确认目标受众允许接收私有仓库信息。通知发往所有已配置渠道，任一送达即视为成功。默认不开启任务或通知。

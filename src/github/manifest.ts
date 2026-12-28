@@ -106,9 +106,15 @@ export const domain = defineDomain({
       name: 'watch run', summary: '增量检查所有订阅并推进成功项游标', usage: 'watch run [--notify]', options: { notify },
     }, (db, get, ctx) => poll(db, get, !!ctx.values.notify)),
     command({
-      name: 'monitor', summary: '检查默认分支 CI、Dependabot 和 Fork 上游差距',
-      usage: 'monitor [owner/repo...] [--limit 3] [--notify]', maxArgs: 10, options: { limit, notify },
-      notes: ['不指定时取自己最近推送的仓库，最多 10 个。unavailable 表示未获取，不能当作正常。'],
-    }, (db, get, ctx) => monitor(db, get, ctx.positionals, number(ctx.values.limit, 3, 10), !!ctx.values.notify)),
+      name: 'monitor', summary: '按优先级汇总最新提交的 CI、Dependabot 和 Fork 差距',
+      usage: 'monitor [owner/repo... | --limit 3 | --all] [--notify]', maxArgs: 10,
+      options: { limit, notify, all: { type: 'boolean', description: '分页检查当前账号拥有的全部可见仓库，包括 Fork 和归档库' } },
+      notes: ['默认取最近推送的 3 个仓库。--all 不与仓库名或 --limit 混用。先看 report，详情看 items，读取失败不算通过。'],
+    }, (db, get, ctx) => {
+      if (ctx.values.all && (ctx.positionals.length || ctx.values.limit !== undefined)) {
+        throw invalidInput('--all 不可与仓库名或 --limit 混用')
+      }
+      return monitor(db, get, ctx.positionals, number(ctx.values.limit, 3, 10), !!ctx.values.notify, !!ctx.values.all)
+    }),
   ],
 })
