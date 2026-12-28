@@ -1017,6 +1017,28 @@
       ]
     },
     {
+      "command": "bili history sync",
+      "summary": "增量保存观看历史，首次回填接口可见记录",
+      "usage": "astra bili history sync [--full]",
+      "options": {
+        "--full": "重新扫描可见历史，保留已归档数据"
+      }
+    },
+    {
+      "command": "bili history stats",
+      "summary": "查看归档总量、时间范围和最近成功同步时间",
+      "usage": "astra bili history stats",
+      "options": {}
+    },
+    {
+      "command": "bili history search",
+      "summary": "按标题、作者或 BV 号查归档，不填关键词列最近记录",
+      "usage": "astra bili history search [关键词] [--limit 20]",
+      "options": {
+        "--limit <value>": "1 到 200 条"
+      }
+    },
+    {
       "command": "bili bulk",
       "summary": "批量下载：收藏夹 / 视频合集 / 一个视频的多个分 P",
       "usage": "astra bili bulk <fav:id|收藏夹链接|合集链接|视频链接> [--limit 50] [--quality 1080p] [--all-pages | --pages 1,3-5]",

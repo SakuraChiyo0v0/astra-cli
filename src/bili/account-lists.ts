@@ -27,16 +27,15 @@ export interface AccountVideo {
   cover: string | null
 }
 
-function headers(): Record<string, string> {
-  const session = loadBiliSession()
+function headers(session = loadBiliSession()): Record<string, string> {
   if (!session) {
     throw new AstraError('NOT_LOGGED_IN', '这个功能需要登录 B 站', { exitCode: 3, hint: '`astra bili login start`，让用户扫码' })
   }
   return { 'user-agent': UA, referer: REFERER, cookie: cookieHeader(session) }
 }
 
-async function getJson<T>(url: string, what: string, signal?: AbortSignal): Promise<T> {
-  const options: Parameters<typeof httpRequest>[1] = { headers: headers(), timeoutMs: 15_000, retries: 1 }
+export async function getJson<T>(url: string, what: string, signal?: AbortSignal, session = loadBiliSession()): Promise<T> {
+  const options: Parameters<typeof httpRequest>[1] = { headers: headers(session), timeoutMs: 15_000, retries: 1 }
   if (signal) options.signal = signal
   const response = await httpRequest(url, options)
   if (!response.ok) throw new AstraError('BILI_HTTP', `${what}返回 HTTP ${response.status}`, { exitCode: 5, retryable: true })

@@ -1,3 +1,4 @@
+import { historyArchiveCommands } from './history-archive.ts'
 /**
  * `astra bili ...` 命令。
  *
@@ -1705,7 +1706,7 @@ const albumCmd: Command = {
 }
 
 export const biliCommands: Command[] = [
-  get, info, comments, subtitle, danmaku, popular, weekly, ranking, search, spaceCmd, collectionCmd, watchLaterCmd, historyCmd, bulk, audioCmd,
+  get, info, comments, subtitle, danmaku, popular, weekly, ranking, search, spaceCmd, collectionCmd, watchLaterCmd, historyCmd, ...historyArchiveCommands, bulk, audioCmd,
   relationCmd, followingCmd, fansCmd, groupsCmd, groupCmd,
   favList, favAdd, favRemove, favMkdir, favRmdir,
   dynCmd, albumCmd,
