@@ -11,28 +11,39 @@
     "node": ">=24.0"
   },
   "scripts": {
+    "catalog": "node --disable-warning=ExperimentalWarning scripts/catalog.mjs",
+    "prepare": "npm run catalog",
+    "pretest": "npm run catalog",
+    "build:pilot": "node scripts/build.mjs pilot",
+    "build:core": "node scripts/build.mjs core",
+    "sdk:export": "node scripts/export-sdk.mjs",
+    "pack:beatsaver": "node scripts/pack-plugin.mjs",
     "astra": "node --disable-warning=ExperimentalWarning src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test \"tests/**/*.test.ts\"",
     "build": "node scripts/build.mjs",
-    "check": "npm run typecheck && npm test && npm run build",
+    "check": "npm run typecheck && npm run build && npm test",
     "tree": "node scripts/gen-tree.mjs"
   },
   "devDependencies": {
     "@types/node": "24.19.2",
     "@types/pg": "^8.23.1",
+    "@types/semver": "^7.8.0",
+    "@types/tar-stream": "^3.1.5",
+    "@types/ws": "^8.18.2",
     "esbuild": "0.28.2",
-    "typescript": "7.0.2",
-    "@types/ws": "^8.18.2"
+    "typescript": "7.0.2"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "lzma": "^2.3.2",
     "pg": "^8.23.1",
     "qrcode-generator": "2.0.4",
+    "semver": "^7.8.6",
     "steam-session": "^1.8.0",
     "steam-user": "^5.3.0",
-    "zod": "^3.25.76",
-    "ws": "^8.23.4"
+    "tar-stream": "^3.3.0",
+    "ws": "^8.23.4",
+    "zod": "^3.25.76"
   }
 }

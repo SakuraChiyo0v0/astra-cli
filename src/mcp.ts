@@ -9,6 +9,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
 import { allowedPatterns, openAuth, resolveToken } from './core/auth.ts'
+import {handoff,targetOf} from './core/dispatch.ts'
 import { pinnedEntry } from './core/entry.ts'
 import { type Command, parseCommandArgs } from './core/command.ts'
 import { cliMode, permitted, discover, validateArgs } from './core/mcp-policy.ts'
@@ -28,13 +29,20 @@ function reply(data: unknown, isError = false) {
     }
   return { isError, content: [{ type: 'text' as const, text }] }
 }
-function execute(argv: string[], token: string, signal: AbortSignal, input?: string): Promise<string> {
+function execute(
+  argv: string[],
+  token: string,
+  signal: AbortSignal,
+  expected: string,
+  input?: string,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       process.execPath,
       [pinnedEntry(), ...argv],
       {
-        env: { ...process.env, ASTRA_TOKEN: token },
+        env: { ...process.env, ASTRA_TOKEN: token, ASTRA_EXPECT_COMMAND: expected },
+        windowsHide: true,
         timeout: 105000,
         signal,
         maxBuffer: 2 * 1024 * 1024,
@@ -76,7 +84,8 @@ export function tools(version: string, pool: Command[], route: Route, token: str
       // MCP always returns JSON. Match CLI global flag handling before longest-prefix routing.
       const rest = args.filter(a => a !== '--pretty' && a !== '--table' && a !== '--json')
       const argv = [...command.split(' '), ...rest]
-      if ((await route(argv))?.command.name !== command)
+      const routed = await route(argv)
+      if (!routed || targetOf(routed.command) !== targetOf(c))
         return reply({ error: '命令或参数未开放，请查 astra_help' }, true)
       try {
         if (args.includes('--json') && c.options?.json) {
@@ -88,7 +97,9 @@ export function tools(version: string, pool: Command[], route: Route, token: str
         return reply({ error: '参数不符，请查 astra_help' }, true)
       }
       try {
-        const result = JSON.parse(await execute(argv, token, extra.signal, full ? stdin : undefined))
+        const result = JSON.parse(
+          await execute(argv, token, extra.signal, handoff(c, full ? 'mcp.cli' : 'mcp'), full ? stdin : undefined),
+        )
         if ((command === 'db ping' || command.startsWith('lib ')) && result.data) delete result.data.url
         if (command === 'douyin whoami' && result.data) delete result.data.file
         return reply(result, !result.ok)
@@ -104,7 +115,7 @@ export function acceptsService(list: string, name: string) {
   return name.length > 0 && list.split(',').some(item => item.trim() === name)
 }
 
-export async function serve(version: string, pool: Command[], route: Route) {
+export async function serve(version: string, pool: () => Promise<Command[]>, route: Route) {
   const { ASTRA_MCP_CERT: cert, ASTRA_MCP_KEY: key, ASTRA_MCP_PRINCIPAL: principal } = process.env
   if (!cert || !key || !principal) throw new Error('Set ASTRA_MCP_CERT, ASTRA_MCP_KEY and ASTRA_MCP_PRINCIPAL')
   const db = await openAuth()
@@ -130,7 +141,7 @@ export async function serve(version: string, pool: Command[], route: Route) {
         const who = await resolveToken(db, token)
         if (!who || who.principal.kind !== 'service' || !acceptsService(principal, who.principal.name)) return stop(401)
         const grants = await allowedPatterns(db, who.principal)
-        const server = tools(version, permitted(pool, grants), route, token, cliMode(grants))
+        const server = tools(version, permitted(await pool(), grants), route, token, cliMode(grants))
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
           enableJsonResponse: true,

@@ -16,11 +16,11 @@
  */
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdirSync, openSync } from 'node:fs'
+import { mkdirSync, openSync, closeSync } from 'node:fs'
 import path from 'node:path'
 import { all, num, numOrNull, one, run, tx } from './state.ts'
 import { AstraError } from './errors.ts'
-import { homePath } from './paths.ts'
+import { homePath, instanceId } from './paths.ts'
 import { notify } from './notify.ts'
 import { currentIdentity, currentToken } from './identity.ts'
 import { pinnedEntry } from './entry.ts'
@@ -221,13 +221,14 @@ async function toView(raw: JobRow): Promise<JobView> {
   const row = normalizeJob(raw)
   const meta = parseJson(row.meta)
   let status = row.status as JobStatus
+  const local = !meta?._astra || (meta._astra as { instanceId?: string }).instanceId === instanceId()
   // 刚建好、还没起 worker 的任务 pid 为空 —— 不能当成中断。早先 createJob 自己返回视图时
   // 就会走到这里，把每个新任务当场写成 interrupted（worker 起来后再改回 running），
   // 建完立刻查进度的调用方（`novel get --wait`）因此一上来就看到「已中断」
   const justCreated = status === 'queued' && !row.pid && Date.now() - Date.parse(row.created_at) < 60_000
-  if ((status === 'running' || status === 'queued') && !justCreated && !alive(row.pid)) {
+  if (local && (status === 'running' || status === 'queued') && !justCreated && !alive(row.pid)) {
     status = 'interrupted'
-    await run("update jobs set status = 'interrupted', updated_at = ? where id = ?", [now(), row.id])
+    await run("update jobs set status = 'interrupted', updated_at = ? where id = ? and status=? and updated_at=?", [now(), row.id,row.status,row.updated_at])
   }
   return {
     id: row.id,
@@ -267,8 +268,14 @@ function itemView(raw: ItemRow): JobItemView {
 }
 
 /** 只写用于显示的元信息（domain），业务数据在 items 的 meta 里。 */
-function jobMeta(domain: string, extra: Record<string, unknown>): string {
-  return JSON.stringify({ domain, ...extra })
+function jobMeta(
+  domain: string,
+  extra: Record<string, unknown>,
+  binding?: import('./plugins/binding.ts').JobBinding,
+): string {
+  if (Object.hasOwn(extra, '_astra') || Object.hasOwn(extra, 'domain'))
+    throw new AstraError('INVALID_INPUT', '任务保留字段只能由宿主写入')
+  return JSON.stringify({ domain, ...extra, ...(binding ? { _astra: binding } : {}) })
 }
 
 async function jobRow(id: string, domain?: string): Promise<JobRow> {
@@ -292,13 +299,29 @@ export interface CreateJobOptions {
   meta?: Record<string, unknown>
 }
 
-export async function createJob(options: CreateJobOptions): Promise<JobView> {
+export async function createJob(
+  options: CreateJobOptions,
+  binding?: import('./plugins/binding.ts').JobBinding,
+  reserve?: (conn: import('./db/adapter.ts').Conn, jobId: string) => Promise<void>,
+): Promise<JobView> {
   if (options.items.length === 0) throw new AstraError('EMPTY_JOB', '任务里没有内容', { exitCode: 4 })
   const id = randomUUID().slice(0, 8)
   await tx(async (conn) => {
+    await reserve?.(conn, id)
     await conn.exec(
       'insert into jobs (id, kind, title, status, quality, total, created_at, updated_at, meta, owner) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [id, options.kind, options.title, 'queued', options.profile ?? null, options.items.length, now(), now(), jobMeta(options.domain, options.meta ?? {}), currentIdentity().name],
+      [
+        id,
+        options.kind,
+        options.title,
+        'queued',
+        options.profile ?? null,
+        options.items.length,
+        now(),
+        now(),
+        jobMeta(options.domain, options.meta ?? {}, binding),
+        currentIdentity().name,
+      ],
     )
     // 一次插一批：几百项的任务（整张歌单）逐条 insert 在 PG 上要上百次往返
     const CHUNK = 200
@@ -306,36 +329,58 @@ export async function createJob(options: CreateJobOptions): Promise<JobView> {
       const slice = options.items.slice(start, start + CHUNK)
       const values: unknown[] = []
       const marks = slice.map((item, offset) => {
-        values.push(id, start + offset, item.id, item.title, item.subtitle ?? '', 'queued', now(), item.meta ? JSON.stringify(item.meta) : null)
+        values.push(
+          id,
+          start + offset,
+          item.id,
+          item.title,
+          item.subtitle ?? '',
+          'queued',
+          now(),
+          item.meta ? JSON.stringify(item.meta) : null,
+        )
         return '(?, ?, ?, ?, ?, ?, ?, ?)'
       })
-      await conn.exec(`insert into job_items (job_id, seq, native_id, title, artists, status, updated_at, meta) values ${marks.join(', ')}`, values)
+      await conn.exec(
+        `insert into job_items (job_id, seq, native_id, title, artists, status, updated_at, meta) values ${marks.join(', ')}`,
+        values,
+      )
     }
   })
   return (await getJob(id, false)).job
 }
 
 /** 起后台 worker。开发态（.ts）和打包态（.mjs）都用当前进程同样的入口与参数。 */
-export async function spawnWorker(domain: string, jobId: string): Promise<number> {
+export async function spawnWorker(domain: string, jobId: string, bound = false): Promise<number> {
   const logDir = homePath('logs')
   mkdirSync(logDir, { recursive: true })
   const log = openSync(path.join(logDir, `job-${domain}-${jobId}.log`), 'a')
   // 钉在当前版本：任务可能跑几小时，期间部署换了桩，worker 也不该懒加载到新版本的块
   const entry = pinnedEntry()
-  const child = spawn(process.execPath, [...process.execArgv, entry, domain, '_worker', jobId], {
-    detached: true,
-    stdio: ['ignore', log, log],
-    windowsHide: true,
-    env: {
-      ...process.env,
-      ASTRA_QUIET: '0',
-      // 父进程已把 ASTRA_TOKEN 从环境删掉；worker 必须显式拿到同一身份，否则会 AUTH_REQUIRED
-      ...(currentToken() ? { ASTRA_TOKEN: currentToken()! } : {}),
-    },
+  const env = { ...process.env, ASTRA_QUIET: '0' } as NodeJS.ProcessEnv
+  delete env.ASTRA_EXPECT_COMMAND
+  delete env.ASTRA_SCHEDULE_RUN
+  if (bound) delete env.ASTRA_TOKEN
+  else if (currentToken()) env.ASTRA_TOKEN = currentToken()!
+  const child = (() => {
+    try {
+      return spawn(process.execPath, [...process.execArgv, entry, domain, '_worker', jobId], {
+        detached: true,
+        stdio: ['ignore', log, log],
+        windowsHide: true,
+        env,
+      })
+    } finally {
+      closeSync(log)
+    }
+  })()
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', resolve)
+    child.once('error', reject)
   })
   child.unref()
   const pid = child.pid ?? 0
-  await run('update jobs set pid = ?, updated_at = ? where id = ?', [pid, now(), jobId])
+  await run("update jobs set pid = ?, updated_at = ? where id = ? and status = 'queued'", [pid, now(), jobId])
   return pid
 }
 
@@ -378,20 +423,50 @@ async function isCancelled(jobId: string): Promise<boolean> {
  *
  * 处理器在**同一进程**里串/并发执行；一个项失败不影响其它项。
  */
-export async function runWorker(domain: string, jobId: string): Promise<void> {
+interface BoundWorker {
+  handler: Handler
+  check: () => Promise<void>
+}
+export async function runWorker(domain: string, jobId: string, bound?: BoundWorker): Promise<void> {
   const row = await jobRow(jobId, domain)
   if (row.status === 'cancelled') return
-  const handler = handlerFor(domain)
-  if (handler.sweep) await handler.sweep()
+  if (Boolean(parseJson(row.meta)?._astra) !== !!bound)
+    throw new AstraError('PLUGIN_RESUME_BLOCKED', '不能混用内置和插件任务')
+  const handler = bound?.handler ?? handlerFor(domain)
+  await bound?.check()
+  const claimed = await run(
+    "update jobs set status = 'running', pid = ?, error = null, updated_at = ? where id = ? and status = 'queued'",
+    [process.pid, now(), row.id],
+  )
+  if (!claimed) return
+  try {
+    if (handler.sweep) await handler.sweep()
+    await processItems(domain, row, handler, bound)
+  } catch (e) {
+    await run(
+      "update jobs set status='interrupted', error=?, updated_at=? where id=? and pid=? and status='running'",
+      [e instanceof AstraError ? e.code : 'WORKER_ERROR', now(), row.id, process.pid],
+    )
+    throw e
+  }
+}
 
-  await run("update jobs set status = 'running', pid = ?, error = null, updated_at = ? where id = ?", [process.pid, now(), row.id])
+async function processItems(domain: string, row: JobRow, handler: Handler, bound?: BoundWorker): Promise<void> {
   // 中断恢复：上次跑到一半的项重新排队
   await run("update job_items set status = 'queued' where job_id = ? and status = 'running'", [row.id])
-  const pending = (await all<ItemRow>("select * from job_items where job_id = ? and status in ('queued', 'failed') order by seq", [row.id])).map(normalizeItem)
+  const pending = (
+    await all<ItemRow>(
+      "select * from job_items where job_id = ? and status in ('queued', 'failed') order by seq",
+      [row.id],
+    )
+  ).map(normalizeItem)
   const jobMetaParsed = parseJson(row.meta) ?? {}
 
   const setItem = (values: unknown[]): Promise<number> =>
-    run('update job_items set status = ?, quality = ?, file_path = ?, error = ?, updated_at = ?, meta = coalesce(?, meta) where job_id = ? and seq = ?', values)
+    run(
+      'update job_items set status = ?, quality = ?, file_path = ?, error = ?, updated_at = ?, meta = coalesce(?, meta) where job_id = ? and seq = ?',
+      values,
+    )
   const ctx: WorkerContext = {
     jobId: row.id,
     domain,
@@ -400,7 +475,16 @@ export async function runWorker(domain: string, jobId: string): Promise<void> {
       if (outcome.status === 'failed') {
         await setItem(['failed', null, null, outcome.error.slice(0, 300), now(), null, row.id, seq])
       } else {
-        await setItem([outcome.status, outcome.profile ?? null, outcome.path ?? null, outcome.note ?? null, now(), outcome.meta ? JSON.stringify(outcome.meta) : null, row.id, seq])
+        await setItem([
+          outcome.status,
+          outcome.profile ?? null,
+          outcome.path ?? null,
+          outcome.note ?? null,
+          now(),
+          outcome.meta ? JSON.stringify(outcome.meta) : null,
+          row.id,
+          seq,
+        ])
       }
       await refreshCounts(row.id)
     },
@@ -411,14 +495,30 @@ export async function runWorker(domain: string, jobId: string): Promise<void> {
   const worker = async (): Promise<void> => {
     for (;;) {
       if (await ctx.cancelled()) return
+      await bound?.check()
       const item = pending[cursor]
       cursor += 1
       if (!item) return
       await setItem(['running', null, null, null, now(), null, row.id, item.seq])
       try {
-        const outcome = await handler.handle({ seq: item.seq, id: item.native_id, meta: parseJson(item.meta) ?? {} }, ctx)
+        const outcome = await handler.handle(
+          { seq: item.seq, id: item.native_id, meta: parseJson(item.meta) ?? {} },
+          ctx,
+        )
         await ctx.report(item.seq, outcome)
       } catch (err) {
+        if (
+          bound &&
+          err instanceof AstraError &&
+          [
+            'FORBIDDEN',
+            'PLUGIN_REVOKED',
+            'PLUGIN_RESUME_BLOCKED',
+            'PLUGIN_INTEGRITY',
+            'AUTH_INVALID_TOKEN',
+          ].includes(err.code)
+        )
+          throw err
         if (err instanceof AstraError && err.code === 'ASSET_HELD') {
           await ctx.report(item.seq, { status: 'skipped', note: '[ASSET_HELD] ' + err.message })
         } else {
@@ -429,11 +529,22 @@ export async function runWorker(domain: string, jobId: string): Promise<void> {
   }
 
   const concurrency = Math.max(1, Math.min(handler.concurrency(jobMetaParsed), pending.length || 1))
-  await Promise.all(Array.from({ length: concurrency }, worker))
+  const tasks = await Promise.allSettled(Array.from({ length: concurrency }, worker))
+  const failure = tasks.find((t) => t.status === 'rejected')
+  if (failure) throw failure.reason
+  await bound?.check()
 
   if (!(await isCancelled(row.id))) {
     await refreshCounts(row.id)
-    const counts = await one<{ total: number; done: number; skipped: number; failed: number }>('select total, done, skipped, failed from jobs where id = ?', [row.id])
+    // 订阅分 P 在任务仍占用订阅期间回写，防止第二次检查看到完成状态和旧进度。
+    if (bound && handler.afterFinish) {
+      const result = await getJob(row.id, true, domain)
+      await handler.afterFinish(result.job, result.items ?? [])
+    }
+    const counts = await one<{ total: number; done: number; skipped: number; failed: number }>(
+      'select total, done, skipped, failed from jobs where id = ?',
+      [row.id],
+    )
     const done = num(counts?.done)
     const skipped = num(counts?.skipped)
     const failed = num(counts?.failed)
@@ -441,9 +552,14 @@ export async function runWorker(domain: string, jobId: string): Promise<void> {
     // 有 finalize 的域：状态先留在 running，finalize 跑完（产物写好）再落最终状态。
     // 否则轮询 `--wait` 的调用方会在「已完成、产物还没出来」的空档拿到结果
     if (handler.finalize) await runFinalize(domain, row.id, status)
-    else await run('update jobs set status = ?, updated_at = ? where id = ?', [status, now(), row.id])
+    else
+      await run("update jobs set status = ?, updated_at = ? where id = ? and status='running'", [
+        status,
+        now(),
+        row.id,
+      ])
   }
-  await finish(domain, row.id)
+  await finish(domain, row.id, bound)
 }
 
 /** finalize 的结果行，留给 finish() 拼进通知。 */
@@ -470,24 +586,32 @@ async function runFinalize(domain: string, jobId: string, status: JobStatus): Pr
 }
 
 /** 改任务的状态 / 错误 / meta（meta 是浅合并）。给 `finalize` 用。 */
-export async function patchJob(jobId: string, patch: { status?: JobStatus; error?: string | null; meta?: Record<string, unknown> }): Promise<void> {
+export async function patchJob(
+  jobId: string,
+  patch: { status?: JobStatus; error?: string | null; meta?: Record<string, unknown> },
+): Promise<void> {
   const row = await one<{ meta: string | null }>('select meta from jobs where id = ?', [jobId])
   if (!row) return
   if (patch.meta) {
+    if (Object.hasOwn(patch.meta, '_astra') || Object.hasOwn(patch.meta, 'domain'))
+      throw new AstraError('INVALID_INPUT', '不能覆盖宿主任务绑定')
     const merged = { ...(parseJson(row.meta) ?? {}), ...patch.meta }
     await run('update jobs set meta = ?, updated_at = ? where id = ?', [JSON.stringify(merged), now(), jobId])
   }
-  if (patch.status) await run('update jobs set status = ?, updated_at = ? where id = ?', [patch.status, now(), jobId])
-  if (patch.error !== undefined) await run('update jobs set error = ?, updated_at = ? where id = ?', [patch.error, now(), jobId])
+  if (patch.status)
+    await run('update jobs set status = ?, updated_at = ? where id = ?', [patch.status, now(), jobId])
+  if (patch.error !== undefined)
+    await run('update jobs set error = ?, updated_at = ? where id = ?', [patch.error, now(), jobId])
 }
 
-async function finish(domain: string, jobId: string): Promise<void> {
-  const handler = handlers.get(domain)
+async function finish(domain: string, jobId: string, bound?: BoundWorker): Promise<void> {
+  const handler = bound?.handler ?? handlers.get(domain)
+  await bound?.check()
   const extra = finalizeNotes.get(jobId) ?? []
   finalizeNotes.delete(jobId)
   const { job, items } = await getJob(jobId, true, domain)
   // 域自己的收尾（按实际结果更新状态）。出问题不能影响通知。
-  if (handler?.afterFinish) {
+  if (!bound && handler?.afterFinish) {
     try {
       await handler.afterFinish(job, items ?? [])
     } catch {
@@ -503,6 +627,7 @@ async function finish(domain: string, jobId: string): Promise<void> {
     ...failed.slice(0, 5).map((i) => `✗ ${i.title}${i.subtitle ? ` - ${i.subtitle}` : ''}：${i.error ?? ''}`),
     failed.length > 5 ? `…另有 ${failed.length - 5} 项失败，详见 astra ${domain} job ${job.id}` : '',
   ].filter(Boolean)
+  await bound?.check()
   await notify(lines.join('\n'))
 }
 
@@ -512,10 +637,22 @@ export function statusLabel(status: JobStatus): string {
 
 export async function cancelJob(id: string, domain?: string): Promise<JobView> {
   const row = await jobRow(id, domain)
+  const binding = parseJson(row.meta)?._astra as import('./plugins/binding.ts').JobBinding | undefined
+  if (
+    binding &&
+    (binding.instanceId !== instanceId() ||
+      binding.principal?.id !== currentIdentity().id ||
+      currentIdentity().source !== 'file' ||
+      row.owner !== currentIdentity().name)
+  )
+    throw new AstraError('FORBIDDEN', '只能由原发起人在原实例中取消任务', { exitCode: 3 })
   if (['done', 'partial', 'failed', 'cancelled'].includes(row.status)) return toView(row)
   const scope = ownerScope()
-  await run(`update jobs set status = 'cancelled', updated_at = ? where id = ?${scope ? ' and owner = ?' : ''}`, scope ? [now(), row.id, scope] : [now(), row.id])
-  if (alive(row.pid) && row.pid !== process.pid) {
+  await run(
+    `update jobs set status = 'cancelled', updated_at = ? where id = ?${scope ? ' and owner = ?' : ''}`,
+    scope ? [now(), row.id, scope] : [now(), row.id],
+  )
+  if (row.status !== 'interrupted' && alive(row.pid) && row.pid !== process.pid) {
     try {
       process.kill(row.pid!)
     } catch {
@@ -529,13 +666,29 @@ export async function cancelJob(id: string, domain?: string): Promise<JobView> {
 export async function resumeJob(id: string, domain?: string): Promise<JobView> {
   const row = await jobRow(id, domain)
   const view = await toView(row)
+  if (view.domain === 'bili') await (await import('./plugins/binding.ts')).checkResume(view)
   if (view.status === 'running' || view.status === 'queued') {
-    throw new AstraError('JOB_RUNNING', `任务 ${row.id} 还在跑`, { exitCode: 2, hint: `用 \`astra ${view.domain} job <id>\` 看进度` })
+    throw new AstraError('JOB_RUNNING', `任务 ${row.id} 还在跑`, {
+      exitCode: 2,
+      hint: `用 \`astra ${view.domain} job <id>\` 看进度`,
+    })
   }
-  const retryable = num((await one<{ n: number }>("select count(*) n from job_items where job_id = ? and status in ('queued', 'failed', 'running')", [row.id]))?.n)
-  if (retryable === 0) throw new AstraError('NOTHING_TO_RESUME', `任务 ${row.id} 没有需要重试的项`, { exitCode: 2 })
+  const retryable = num(
+    (
+      await one<{ n: number }>(
+        "select count(*) n from job_items where job_id = ? and status in ('queued', 'failed', 'running')",
+        [row.id],
+      )
+    )?.n,
+  )
+  if (retryable === 0)
+    throw new AstraError('NOTHING_TO_RESUME', `任务 ${row.id} 没有需要重试的项`, { exitCode: 2 })
   const scope = ownerScope()
-  await run(`update jobs set status = 'queued', error = null, updated_at = ? where id = ?${scope ? ' and owner = ?' : ''}`, scope ? [now(), row.id, scope] : [now(), row.id])
-  await spawnWorker(view.domain, row.id)
+  const claimed = await run(
+    `update jobs set status='queued', pid=null, error=null, updated_at=? where id=? and status=?${scope ? ' and owner = ?' : ''}`,
+    [now(), row.id, view.status, ...(scope ? [scope] : [])],
+  )
+  if (!claimed) throw new AstraError('JOB_RUNNING', '任务状态已变化，请重新查看')
+  await spawnWorker(view.domain, row.id, !!view.meta?._astra)
   return (await getJob(row.id, false, domain)).job
 }

@@ -9,6 +9,10 @@
 
 ## 现在有什么
 
+P4 开发版把 Bilibili 的 44 条命令迁到独立插件仓。精简宿主可按需安装 `bili`，同时安装处理分 P 和画质的 `bili-media`。两个包目前只用于本地验收。见[安装与权限](docs/plugins.md#bilibili-本地试点)和[实施记录](docs/归档/2026-12-28%20Astra%20插件化%20P4.md)。
+
+P3 开发版可以从[独立插件仓](https://github.com/SakuraChiyo0v0/astra-plugins)安装和更新 BeatSaver。精简宿主不包含地图业务代码。按[插件指南](docs/plugins.md)创建隔离实例，试用在线安装、离线导入、开关和回退。已发布的 0.93.0 主程序没有这组预览命令。
+
 | 能力域 | 能做什么 | 命令数 |
 |-|-|-|
 | [GitHub](docs/github.md) | 订阅仓库和作者、发现项目、分类整理 Star、巡检 CI 与上游 | 11 |

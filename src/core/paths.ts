@@ -6,8 +6,9 @@
  *
  * 容器里把这两个都挂成卷，CLI 本身无状态。
  */
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 
 export function astraHome(): string {
@@ -19,6 +20,14 @@ export function astraHome(): string {
 
 export function homePath(...segments: string[]): string {
   return path.join(astraHome(), ...segments)
+}
+
+// 共享库中的调度归属不能只凭账号名判定。同机不同数据目录也是独立实例。
+export function instanceId() {
+  const dir = path.resolve(astraHome())
+  return createHash('sha256')
+    .update(JSON.stringify([hostname(), process.platform === 'win32' ? dir.toLowerCase() : dir]))
+    .digest('hex')
 }
 
 export function ensureDir(dir: string): string {

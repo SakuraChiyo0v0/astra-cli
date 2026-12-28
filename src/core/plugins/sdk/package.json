@@ -1,0 +1,8 @@
+{
+  "name": "@astra/plugin-sdk",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./index.ts", "./services": "./services.ts", "./testkit": "./testkit.ts" },
+  "engines": { "node": ">=24" }
+}

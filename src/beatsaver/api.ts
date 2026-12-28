@@ -8,8 +8,11 @@
 //
 // 只做查询，不做下载/上传/账号写操作。
 
+import type { PluginContext } from '../core/plugins/sdk.ts'
+type Http = PluginContext['services']['http']
 const BASE = 'https://api.beatsaver.com';
-const UA = 'astra-cli/0.80 (beatsaver)';
+declare const ASTRA_PLUGIN_VERSION: string | undefined
+const UA = typeof ASTRA_PLUGIN_VERSION === 'string' ? `astra-beatsaver/${ASTRA_PLUGIN_VERSION}` : 'astra-cli/0.80 (beatsaver)';
 
 export interface BsMap {
   id: string;
@@ -27,11 +30,8 @@ export interface BsMap {
   uploaded: string | null;
 }
 
-async function getJson(path: string) {
-  const res = await fetch(`${BASE}${path}`, { headers: { 'User-Agent': UA } });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 160)}`);
-  return JSON.parse(text);
+async function getJson(http: Http, path: string) {
+  return await http.getJson(`${BASE}${path}`, { 'User-Agent': UA }) as { docs?: unknown[] };
 }
 
 function pick(x: any): BsMap {
@@ -55,22 +55,22 @@ function pick(x: any): BsMap {
 }
 
 /** 按歌名搜地图。page 从 0 起。 */
-export async function searchMaps(q: string, page = 0, sortOrder = 'Rating'): Promise<BsMap[]> {
+export async function searchMaps(http: Http, q: string, page = 0, sortOrder = 'Rating'): Promise<BsMap[]> {
   const url = `/search/text/${page}?q=${encodeURIComponent(q)}&sortOrder=${encodeURIComponent(sortOrder)}&automapper=false`;
-  const data = await getJson(url);
+  const data = await getJson(http, url);
   return ((data?.docs ?? []) as any[]).map(pick);
 }
 
 /** 最新地图。 */
-export async function latestMaps(): Promise<BsMap[]> {
-  const data = await getJson('/maps/latest');
+export async function latestMaps(http: Http): Promise<BsMap[]> {
+  const data = await getJson(http, '/maps/latest');
   return ((data?.docs ?? []) as any[]).map(pick);
 }
 
 /** 单张详情。 */
-export async function mapDetail(id: string): Promise<BsMap | null> {
+export async function mapDetail(http: Http, id: string): Promise<BsMap | null> {
   try {
-    return pick(await getJson(`/maps/id/${encodeURIComponent(id)}`));
+    return pick(await getJson(http, `/maps/id/${encodeURIComponent(id)}`));
   } catch {
     return null;
   }

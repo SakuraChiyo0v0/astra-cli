@@ -4565,6 +4565,94 @@
         "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。",
         "默认取最近推送的 3 个仓库。--all 不与仓库名或 --limit 混用。先看 report，详情看 items，读取失败不算通过。"
       ]
+    },
+    {
+      "command": "plugin list",
+      "summary": "列出本机独立插件、开关和阻塞原因",
+      "usage": "astra plugin list",
+      "options": {}
+    },
+    {
+      "command": "plugin info",
+      "summary": "查看已安装包的命令、权限、来源和依赖",
+      "usage": "astra plugin info <id>",
+      "options": {}
+    },
+    {
+      "command": "plugin search",
+      "summary": "搜索官方签名预览索引或指定的本地索引",
+      "usage": "astra plugin search [关键词]",
+      "options": {
+        "--offline <目录>": "从离线目录读取签名索引和包，使用与在线相同的校验"
+      }
+    },
+    {
+      "command": "plugin doctor",
+      "summary": "校验注册库、包摘要、兼容性和依赖",
+      "usage": "astra plugin doctor [id]",
+      "options": {}
+    },
+    {
+      "command": "plugin install",
+      "summary": "从官方预览源或指定的本地索引安装插件",
+      "usage": "astra plugin install <id>[@版本] | --preset <名称>",
+      "options": {
+        "--dry-run": "只预览变更与计划摘要",
+        "--accept-plan <value>": "确认已核对的计划摘要",
+        "--service-read <allow|deny>": "只对当前 bili 与依赖组合开放或关闭精确授权的服务查询",
+        "--offline <目录>": "从离线目录读取签名索引和包，使用与在线相同的校验",
+        "--preset <value>": "安装一组预设，不改变已安装项",
+        "--disabled": "仅安装，不启用",
+        "--replace-legacy": "显式替换可迁移的旧领域，需核准计划"
+      }
+    },
+    {
+      "command": "plugin enable",
+      "summary": "启用已安装的插件",
+      "usage": "astra plugin enable <id>",
+      "options": {
+        "--dry-run": "只预览变更与计划摘要",
+        "--accept-plan <value>": "确认已核对的计划摘要"
+      }
+    },
+    {
+      "command": "plugin disable",
+      "summary": "停止接受该插件的新调用，保留包和数据",
+      "usage": "astra plugin disable <id>",
+      "options": {
+        "--dry-run": "只预览变更与计划摘要",
+        "--accept-plan <value>": "确认已核对的计划摘要"
+      }
+    },
+    {
+      "command": "plugin update",
+      "summary": "升级指定插件，保留开关",
+      "usage": "astra plugin update <id>[@版本]",
+      "options": {
+        "--dry-run": "只预览变更与计划摘要",
+        "--accept-plan <value>": "确认已核对的计划摘要",
+        "--service-read <allow|deny>": "只对当前 bili 与依赖组合开放或关闭精确授权的服务查询",
+        "--offline <目录>": "从离线目录读取签名索引和包，使用与在线相同的校验"
+      }
+    },
+    {
+      "command": "plugin remove",
+      "summary": "移除插件引用，保留数据和历史包",
+      "usage": "astra plugin remove <id>",
+      "options": {
+        "--dry-run": "只预览变更与计划摘要",
+        "--accept-plan <value>": "确认已核对的计划摘要"
+      }
+    },
+    {
+      "command": "plugin rollback",
+      "summary": "回退至本机已验证的历史版本",
+      "usage": "astra plugin rollback <id> --to <版本>",
+      "options": {
+        "--dry-run": "只预览变更与计划摘要",
+        "--accept-plan <value>": "确认已核对的计划摘要",
+        "--to <value>": "本机历史版本"
+      }
     }
   ],
   "hidden": [

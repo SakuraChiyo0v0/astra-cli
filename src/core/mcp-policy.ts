@@ -53,8 +53,15 @@ const flags = new Set([
 export function permitted(pool: Command[], grants: string[]) {
   const full = cliMode(grants)
   return pool.filter((c) => {
-    if (c.hidden || c.name === 'mcp serve') return false
+    if (c.hidden || c.localOnly || c.name === 'mcp serve') return false
     const scope = scopeOf(c.name)
+    if (c.provider) {
+      return (
+        c.provider.serviceRead &&
+        grants.includes(scope) &&
+        (full || catalog.has(scope) || scope === 'bili.history.stats' || scope === 'bili.history.search')
+      )
+    }
     if (scope.startsWith('github.')) return (full || catalog.has(scope)) && grants.includes(scope)
     return (full || catalog.has(scope)) && grants.some((g) => matchScope(g, scope))
   })

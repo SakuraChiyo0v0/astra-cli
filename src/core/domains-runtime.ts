@@ -6,17 +6,22 @@
  *
  * - `loadDomain(name)`：按首词只加载那一个领域，连同它 `dependsOn` 的领域（它们的模块顶层可能注册了
  *   任务处理器之类的钩子，被依赖方也要跑到）
- * - `loadAllDomains()`：help / doctor / login / auth doctor 这种要看全量的命令用
+ * - `loadAllDomains()`：doctor / login 等需要执行所有已启用旧域钩子的命令用。help 仅读取静态清单
  *
  * 加载结果缓存在进程里，同一个领域只 import 一次。
  */
 import type { DomainEntry, DomainModule } from './domain.ts'
 
 let entries: DomainEntry[] = []
+let allowed: Set<string> | undefined
+export let domainRevision = 0
+export function setAvailableDomains(names: Set<string>) { allowed = names }
 const loaded = new Map<string, Promise<DomainModule>>()
 
 export function setDomainEntries(list: DomainEntry[]): void {
   entries = list
+  allowed = undefined
+  domainRevision++
   loaded.clear()
 }
 
@@ -47,6 +52,6 @@ export async function loadDomain(name: string): Promise<DomainModule> {
 /** 按登记顺序加载全部。 */
 export async function loadAllDomains(): Promise<DomainModule[]> {
   const out: DomainModule[] = []
-  for (const e of entries) out.push(await loadDomain(e.name))
+  for (const e of entries) if (!allowed || allowed.has(e.name)) out.push(await loadDomain(e.name))
   return out
 }

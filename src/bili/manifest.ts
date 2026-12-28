@@ -89,6 +89,7 @@ const BILI = { domain: 'bili', label: 'B 站', howToLogin: 'astra bili login sta
 
 export const domain = defineDomain({
   name: 'bili',
+  replaceable: true,
   commands: biliCommands,
   doctor,
   sessions: [

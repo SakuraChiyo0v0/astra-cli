@@ -23,6 +23,7 @@
  */
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { closeState, num, one, stateDb } from './state.ts'
 import { SqliteConn } from './db/sqlite.ts'
 import { homePath } from './paths.ts'
@@ -56,7 +57,7 @@ function stamp(): string {
 export async function backup(targetRoot?: string, options: { keep?: number } = {}): Promise<BackupResult> {
   const root = targetRoot ?? (process.env.ASTRA_BACKUP_DIR?.trim() || homePath('backups'))
   const dir = path.join(root, `astra-${stamp()}`)
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
 
   const files: BackupResult['files'] = []
 
@@ -88,6 +89,8 @@ export async function backup(targetRoot?: string, options: { keep?: number } = {
   }
 
   // 只留最近 N 份，多的删掉（默认 7）
+  const { backupBili } = await import('./plugins/recovery.ts')
+  files.push(...(await backupBili(dir, hasDatabase)))
   const keep = options.keep ?? 7
   const all = readdirSync(root)
     .filter((n) => n.startsWith('astra-'))
@@ -137,7 +140,7 @@ export function listBackups(targetRoot?: string): { dir: string; name: string; b
  *
  * 只在没有任务在跑时调用 —— 跑到一半的任务会写不上库。
  */
-export async function restore(backupDir: string): Promise<{ restored: string; previousKept: string | null }> {
+export async function restore(backupDir: string): Promise<{ restored: string; previousKept: string | null; scope?: 'business' }> {
   const source = path.join(backupDir, 'astra.db')
   if (!existsSync(source)) throw new AstraError('BACKUP_NO_DB', `备份里没有 astra.db：${backupDir}`, { exitCode: 4 })
   const current = await stateDb()
@@ -156,9 +159,16 @@ export async function restore(backupDir: string): Promise<{ restored: string; pr
     })
   }
 
+  const { verifyRestore, restoreBusinessTables } = await import('./plugins/recovery.ts')
+  const scoped = await verifyRestore(backupDir)
   const target = current.conn.filePath
   // 先关掉自己的连接：开着的连接还挂着 WAL，覆盖主文件后旧 WAL 会被回放进新库
   await closeState()
+  if (scoped) {
+    const previousKept = target + '.replaced-' + stamp() + '-' + randomUUID()
+    restoreBusinessTables(target, source, previousKept)
+    return { restored: target, previousKept, scope: 'business' }
+  }
   for (const suffix of ['-wal', '-shm']) rmSync(`${target}${suffix}`, { force: true })
   let previousKept: string | null = null
   if (existsSync(target)) {

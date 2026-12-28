@@ -21,22 +21,23 @@ export interface ConfigKey {
 
 const QUALITIES = ['128k', '320k', 'flac', '24bit']
 
-export const CONFIG_KEYS: ConfigKey[] = [
-  { key: 'music.dir', description: '音乐根目录（绝对路径）；环境变量 ASTRA_MUSIC_DIR 优先', default: '' ,
-    validate: (v) => (v === '' || path.isAbsolute(v) ? null : '必须是绝对路径') },
+// 全新核心只登记自身配置。兼容档案按原顺序保留全部 47 键及其校验器。
+declare const ASTRA_CORE_ONLY: boolean | undefined
+const minimal = typeof ASTRA_CORE_ONLY !== 'undefined' && ASTRA_CORE_ONLY
+// 构建时裁掉兼容配置，避免把无关域的路径和默认值放进精简分发包。
+const MUSIC_QUALITY_KEYS: ConfigKey[] = typeof ASTRA_CORE_ONLY !== 'undefined' && ASTRA_CORE_ONLY ? [] : [
   { key: 'music.quality', description: '默认请求音质：128k / 320k / flac / 24bit（实际以文件实测为准）', default: 'flac',
     validate: (v) => (QUALITIES.includes(v) ? null : `只能是 ${QUALITIES.join(' / ')}`) },
-  { key: 'music.template', description: '落盘路径模板，变量 {artist}（逗号分隔全部）{artist_list}（分号分隔）{primary_artist}（第一位）{albumartist} {album} {title} {year} {track} {disc} {source} {ext}，支持 {track:02}',
-    default: '{albumartist}/{album}/{track:02} {title}.{ext}' },
+]
+const MUSIC_LIBRARY_KEYS: ConfigKey[] = typeof ASTRA_CORE_ONLY !== 'undefined' && ASTRA_CORE_ONLY ? [] : [
   { key: 'music.compilation-dir', description: '合辑（专辑歌手是「群星」）的落盘目录，代替模板里的歌手一层；设成 Various Artists 可让播放器按惯例归类', default: '合辑',
     validate: (v) => (v.trim() === '' ? '不能为空' : /[\\/:*?"<>|]/.test(v) ? '目录名里不能有 \\ / : * ? " < > |' : null) },
   { key: 'music.lyric', description: '歌词怎么存：embed（写进标签，带时间戳）/ embed-plain（写纯文本，不认时间戳的老播放器用）/ embed-synced（同 embed）/ lrc（另存 .lrc）/ both / none', default: 'both',
     validate: (v) => (['embed', 'embed-synced', 'embed-plain', 'lrc', 'both', 'none'].includes(v) ? null : '只能是 embed / embed-synced / embed-plain / lrc / both / none') },
   { key: 'music.wordLyric', description: '逐字歌词：auto（从酷狗取，时长对不上就跳过）/ off', default: 'auto',
     validate: (v) => (['auto', 'off'].includes(v) ? null : '只能是 auto / off') },
-  { key: 'music.ffmpeg', description: 'ffmpeg 可执行文件路径（B 站合并音视频也用它）；留空则从 PATH 查找', default: '' },
-  { key: 'bili.dir', description: '视频根目录（绝对路径）；环境变量 ASTRA_VIDEO_DIR 优先', default: '',
-    validate: (v) => (v === '' || path.isAbsolute(v) ? null : '必须是绝对路径') },
+]
+const GALLERY_KEYS: ConfigKey[] = typeof ASTRA_CORE_ONLY !== 'undefined' && ASTRA_CORE_ONLY ? [] : [
   // Pixiv 图片库。留空 = 必须每次 `--out`，不瞎写默认路径。
   // 落盘规范：<dir>/<userId>/<illustId>_p<N>.<ext>，只存不可变标识。
   // 夸克网盘：落盘根目录 + 并发。留空 = 每次必须 --out。
@@ -56,6 +57,19 @@ export const CONFIG_KEYS: ConfigKey[] = [
   { key: 'pixiv.sensitive-dir', description: '敏感作品的落盘根目录（如 /host-root/volume1/@home/KAngel/.../pixiv）；留空则与 pixiv.dir 相同', default: '' },
   { key: 'pixiv.r18', description: '是否允许下载 R-18 作品（true / false）；命令行 --r18 可临时覆盖', default: 'false',
     validate: (v) => (['true', 'false'].includes(v) ? null : '只能是 true / false') },
+]
+
+const MEDIA_KEYS: ConfigKey[] = [
+  { key: 'music.dir', description: '音乐根目录（绝对路径）；环境变量 ASTRA_MUSIC_DIR 优先', default: '' ,
+    validate: (v) => (v === '' || path.isAbsolute(v) ? null : '必须是绝对路径') },
+  ...MUSIC_QUALITY_KEYS,
+  { key: 'music.template', description: '落盘路径模板，变量 {artist}（逗号分隔全部）{artist_list}（分号分隔）{primary_artist}（第一位）{albumartist} {album} {title} {year} {track} {disc} {source} {ext}，支持 {track:02}',
+    default: '{albumartist}/{album}/{track:02} {title}.{ext}' },
+  ...MUSIC_LIBRARY_KEYS,
+  { key: 'music.ffmpeg', description: 'ffmpeg 可执行文件路径（B 站合并音视频也用它）；留空则从 PATH 查找', default: '' },
+  { key: 'bili.dir', description: '视频根目录（绝对路径）；环境变量 ASTRA_VIDEO_DIR 优先', default: '',
+    validate: (v) => (v === '' || path.isAbsolute(v) ? null : '必须是绝对路径') },
+  ...GALLERY_KEYS,
   // `bili.template` 是 v0.12.x 的老名字。加了 `bili.audio-template` 之后它就不再是
   // "模板"而是"视频模板"，两个键并列时语义不对等 —— 看配置的人得先猜哪个管视频。
   // `bili.video-template` 是正式名；老名保留为别名，读写互通（见 ALIASES）。
@@ -86,6 +100,8 @@ export const CONFIG_KEYS: ConfigKey[] = [
   // 用户想把它们分开放。以前只能临时改 ASTRA_MUSIC_DIR 再手工搬，订阅路径没法这样绕。
   { key: 'bili.audio-dir', description: 'B 站音频的根目录（绝对路径）；留空用 ASTRA_MUSIC_DIR。与 bili.audio-template 组合出完整落点', default: '',
     validate: (v) => (v === '' || path.isAbsolute(v) ? null : '必须是绝对路径') },
+]
+const PROXY_KEYS: ConfigKey[] = [
   // —— 代理 ——
   // NAS 上 Steam 全域名不通，但有 mihomo 容器提供 http://mihomo:7890。
   // 用 include/exclude 按域名控制，别让 B 站、网易云也绕一圈。
@@ -95,9 +111,8 @@ export const CONFIG_KEYS: ConfigKey[] = [
   // 只说一半会让人以为安全，实际把 B 站、网易云一起推进了代理。
   { key: 'proxy.include', description: '走代理的域名后缀，逗号分隔（如 steampowered.com,steamcommunity.com）；留空 = 全部走代理', default: '' },
   { key: 'proxy.exclude', description: '不走代理的域名后缀，逗号分隔（优先级高于 include）；留空 = 不排除', default: '' },
-  // 视频文件大、CDN 也更容易被并发限速，默认比音乐保守
-  { key: 'bili.concurrency', description: 'B 站批量任务并发数 1..3', default: '1',
-    validate: (v) => (/^[1-3]$/.test(v) ? null : '只能是 1..3') },
+]
+const LEGACY_DOWNLOAD_KEYS: ConfigKey[] = typeof ASTRA_CORE_ONLY !== 'undefined' && ASTRA_CORE_ONLY ? [] : [
   { key: 'music.concurrency', description: '批量下载并发数 1..4', default: '2',
     validate: (v) => (/^[1-4]$/.test(v) ? null : '只能是 1..4') },
   { key: 'douyin.dir', description: '抖音下载根目录（绝对路径）；留空则必须给 --out', default: '',
@@ -125,6 +140,14 @@ export const CONFIG_KEYS: ConfigKey[] = [
     validate: (v) => (/^[1-6]$/.test(v) ? null : '只能是 1..6') },
   { key: 'comic.dir', description: '漫画根目录（绝对路径）；环境变量 ASTRA_COMIC_DIR 优先；留空 = <ASTRA_HOME>/comic/library', default: '',
     validate: (v) => (v === '' || path.isAbsolute(v) ? null : '必须是绝对路径') },
+]
+const DOWNLOAD_KEYS: ConfigKey[] = [
+  // 视频文件大、CDN 也更容易被并发限速，默认比音乐保守
+  { key: 'bili.concurrency', description: 'B 站批量任务并发数 1..3', default: '1',
+    validate: (v) => (/^[1-3]$/.test(v) ? null : '只能是 1..3') },
+  ...LEGACY_DOWNLOAD_KEYS,
+]
+const NOTIFY_KEYS: ConfigKey[] = [
   { key: 'notify.telegram_chat', description: 'Telegram 通知目标 chat_id（如 -1001234567890）；令牌放 ASTRA_TELEGRAM_TOKEN 或 notify.telegram_token', default: '' },
   { key: 'notify.telegram_token', description: 'Telegram bot 令牌（建议改用环境变量 ASTRA_TELEGRAM_TOKEN）', default: '' },
   { key: 'notify.webhook_url', description: '通用 webhook：POST JSON {"text": "..."}；可用于 Slack/钉钉/自建服务', default: '' },
@@ -132,6 +155,22 @@ export const CONFIG_KEYS: ConfigKey[] = [
     secret: true, validate: (v) => (v === '' || /^https:\/\/open\.(feishu\.cn|larksuite\.com)\/open-apis\/bot\/v2\/hook\//.test(v) ? null : '不是飞书机器人 webhook 地址') },
   { key: 'notify.feishu_secret', description: '飞书机器人开了签名校验时的密钥；环境变量 ASTRA_FEISHU_SECRET 优先', default: '', secret: true },
 ]
+
+export const CONFIG_KEYS = minimal
+  ? [...PROXY_KEYS, ...NOTIFY_KEYS]
+  : [...MEDIA_KEYS, ...PROXY_KEYS, ...DOWNLOAD_KEYS, ...NOTIFY_KEYS]
+
+export function configureBili(active: boolean) {
+  if (!minimal) return
+  const fields = active
+    ? [...MEDIA_KEYS, ...DOWNLOAD_KEYS].filter(
+        ({ key }) => key.startsWith('bili.') || ['music.dir', 'music.ffmpeg', 'music.template'].includes(key),
+      )
+    : []
+  CONFIG_KEYS.splice(0, CONFIG_KEYS.length, ...PROXY_KEYS, ...NOTIFY_KEYS, ...fields)
+}
+
+export function hasConfigKey(key: string) { return CONFIG_KEYS.some(k => k.key === key) }
 
 function configFile(): string {
   return homePath('config.json')
@@ -180,11 +219,15 @@ function keyDef(key: string): ConfigKey {
   return def
 }
 
+function configuredValue(all: Record<string, string>, key: string) {
+  return all[canonicalKey(key)] ?? all[key] ?? (key === 'bili.video-template' ? all['bili.template'] : undefined)
+}
+
 export function getConfig(key: string): string {
   const def = keyDef(key)
   const all = readAll()
   // 正式名优先；没有再读老名（老配置里可能只写了 `bili.template`）
-  return all[canonicalKey(key)] ?? all[key] ?? def.default
+  return configuredValue(all, key) ?? def.default
 }
 
 export function setConfig(key: string, value: string): void {
@@ -195,14 +238,15 @@ export function setConfig(key: string, value: string): void {
   // 写正式名。同时也把老名写一份 —— 老版本 astra 读的还只是 `bili.template`，
   // 升级后回退不该丢配置。
   all[canonicalKey(key)] = value
-  if (ALIASES[key]) all[key] = value
+  if (canonicalKey(key) === 'bili.video-template') all['bili.template'] = value
   writeAll(all)
 }
 
 export function unsetConfig(key: string): void {
   keyDef(key)
   const all = readAll()
-  delete all[key]
+  delete all[canonicalKey(key)]
+  if (canonicalKey(key) === 'bili.video-template') delete all['bili.template']
   writeAll(all)
 }
 
@@ -210,8 +254,8 @@ export function listConfig(): { key: string; value: string; isDefault: boolean; 
   const all = readAll()
   return CONFIG_KEYS.map((def) => ({
     key: def.key,
-    value: def.secret && all[def.key] ? '已设置（不显示）' : (all[def.key] ?? def.default),
-    isDefault: all[def.key] === undefined,
+    value: def.secret && all[def.key] ? '已设置（不显示）' : (configuredValue(all, def.key) ?? def.default),
+    isDefault: configuredValue(all, def.key) === undefined,
     description: def.description,
   }))
 }

@@ -208,6 +208,7 @@ export async function createToken(
 export async function resolveToken(
   db: Database,
   token: string,
+  options: {touch?:boolean}={},
 ): Promise<{ principal: Principal; tokenId: string } | null> {
   const rows = await db.conn.query(
     `select t.id token_id, t.expires_at, t.revoked_at, p.*
@@ -221,7 +222,7 @@ export async function resolveToken(
   if (row.expires_at && String(row.expires_at) < new Date().toISOString()) return null
   if (String(row.status) !== 'active') return null
   const tokenId = String(row.token_id)
-  await db.conn.exec('update astra_token set last_used_at = ? where id = ?', [new Date().toISOString(), tokenId])
+  if(options.touch!==false) await db.conn.exec('update astra_token set last_used_at = ? where id = ?', [new Date().toISOString(), tokenId])
   return { principal: principalFrom(row), tokenId }
 }
 

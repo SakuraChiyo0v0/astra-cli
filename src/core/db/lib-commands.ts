@@ -11,7 +11,7 @@ import { holds } from './retention.ts'
 import path from 'node:path'
 import { AstraError, invalidInput } from '../errors.ts'
 import type { Command } from '../command.ts'
-import { getConfig, musicRoot } from '../config.ts'
+import { getConfig, hasConfigKey, musicRoot } from '../config.ts'
 import { notify } from '../notify.ts'
 import { openDatabase, redact } from './index.ts'
 import { MIGRATIONS, appliedMigrations } from './migrations.ts'
@@ -113,13 +113,9 @@ export const libCommands: Command[] = [
         }
         if (action === 'auto') {
           // 按 astra 自己的配置注册存储根：music / bili / pixiv / jm / comic
-          const wanted: { label: string; path: string; note: string }[] = [
-            { label: 'music', path: musicRoot(), note: 'music.dir' },
-            { label: 'bili', path: getConfig('bili.dir'), note: 'bili.dir' },
-            { label: 'pixiv', path: getConfig('pixiv.dir'), note: 'pixiv.dir' },
-            { label: 'jm', path: getConfig('jm.dir'), note: 'jm.dir' },
-            { label: 'comic', path: getConfig('comic.dir'), note: 'comic.dir' },
-          ]
+          const wanted = ['music', 'bili', 'pixiv', 'jm', 'comic']
+            .filter(label => hasConfigKey(label + '.dir'))
+            .map(label => ({ label, path: label === 'music' ? musicRoot() : getConfig(label + '.dir'), note: label + '.dir' }))
           try {
             const sensitive = getConfig('pixiv.sensitive-dir')
             if (sensitive.trim() !== '') wanted.push({ label: 'pixiv-r18', path: sensitive, note: 'pixiv.sensitive-dir' })

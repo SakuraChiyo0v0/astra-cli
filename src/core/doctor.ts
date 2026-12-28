@@ -14,7 +14,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { getConfig } from './config.ts'
+import { getConfig, hasConfigKey } from './config.ts'
 import { astraHome } from './paths.ts'
 import { runBinary, ffmpegPath } from './ffmpeg.ts'
 import { maybeProxiedRequest, proxyConfig } from './proxy.ts'
@@ -51,8 +51,8 @@ function ensureExists(dir: string): void {
   mkdirSync(dir, { recursive: true })
 }
 
-export async function runDoctor(): Promise<{ checks: Check[]; summary: Record<string, number> }> {
-  const checks: Check[] = []
+export async function runDoctor(extra: Check[] = []): Promise<{ checks: Check[]; summary: Record<string, number> }> {
+  const checks: Check[] = [...extra]
   const add = (check: Check): void => { checks.push(check) }
 
   // —— 硬依赖 ——
@@ -77,14 +77,16 @@ export async function runDoctor(): Promise<{ checks: Check[]; summary: Record<st
   }
 
   // ffmpeg 只影响 B 站下载与媒体处理，音乐不需要 —— 所以算 domain 级
-  const ffmpegConfigured = getConfig('music.ffmpeg')
-  const ffmpegBin = ffmpegPath(ffmpegConfigured)
-  try {
-    const result = await runBinary(ffmpegBin, ['-version'], undefined, 10_000)
-    const versionLine = result.stdout.split('\n')[0] ?? ''
-    add({ name: 'ffmpeg', kind: 'domain', ok: result.code === 0, detail: versionLine.slice(0, 80) || ffmpegBin, ...(result.code === 0 ? {} : { hint: '装 ffmpeg，或 `astra config set music.ffmpeg <绝对路径>`' }) })
-  } catch (err) {
-    add({ name: 'ffmpeg', kind: 'domain', ok: false, detail: (err as Error).message.slice(0, 120), hint: '装 ffmpeg，或 `astra config set music.ffmpeg <绝对路径>`' })
+  if (hasConfigKey('music.ffmpeg')) {
+    const ffmpegConfigured = getConfig('music.ffmpeg')
+    const ffmpegBin = ffmpegPath(ffmpegConfigured)
+    try {
+      const result = await runBinary(ffmpegBin, ['-version'], undefined, 10_000)
+      const versionLine = result.stdout.split('\n')[0] ?? ''
+      add({ name: 'ffmpeg', kind: 'domain', ok: result.code === 0, detail: versionLine.slice(0, 80) || ffmpegBin, ...(result.code === 0 ? {} : { hint: '装 ffmpeg，或 `astra config set music.ffmpeg <绝对路径>`' }) })
+    } catch (err) {
+      add({ name: 'ffmpeg', kind: 'domain', ok: false, detail: (err as Error).message.slice(0, 120), hint: '装 ffmpeg，或 `astra config set music.ffmpeg <绝对路径>`' })
+    }
   }
 
   // —— 各领域自己的检查（音乐 / B 站 / 漫画 …）——

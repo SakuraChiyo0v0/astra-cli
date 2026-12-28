@@ -14,7 +14,7 @@ import { AstraError, toAstraError } from './core/errors.ts'
 import { failResult, okResult, writeJson } from './core/output.ts'
 import { describeCommand, parseCommandArgs, type Command } from './core/command.ts'
 import { renderTable } from './core/output.ts'
-import { CONFIG_KEYS, getConfig, listConfig, musicRoot, setConfig, unsetConfig } from './core/config.ts'
+import { CONFIG_KEYS, getConfig, hasConfigKey, listConfig, musicRoot, setConfig, unsetConfig } from './core/config.ts'
 import { astraHome } from './core/paths.ts'
 import { dropRootPrivileges } from './core/privileges.ts'
 import { closeState } from './core/state.ts'
@@ -24,11 +24,12 @@ import { clearSessions } from './core/sessions.ts'
 import { dbCommands } from './core/db/commands.ts'
 import { libCommands } from './core/db/lib-commands.ts'
 import { allowedPatterns, authorize, openAuth, resolveToken, scopeOf } from './core/auth.ts'
-import { readToken, setIdentity, setToken } from './core/identity.ts'
+import { currentIdentity, readToken, setIdentity, setToken } from './core/identity.ts'
+import { checkHandoff, setRoute } from './core/dispatch.ts'
 import { setCommandRegistry } from './core/registry.ts'
 import { DOMAINS } from './domains.ts'
-import { domainNames, hasDomain, loadAllDomains, loadDomain, setDomainEntries } from './core/domains-runtime.ts'
-import type { DomainModule } from './core/domain.ts'
+import { domainRevision, loadAllDomains, setDomainEntries } from './core/domains-runtime.ts'
+import { createCatalog, type Group } from './core/catalog.ts'
 import { record as recordAudit } from './core/audit.ts'
 import { notify, notifyProviders } from './core/notify.ts'
 import { listJobs, statusLabel, getJob, cancelJob, resumeJob } from './core/jobs.ts'
@@ -57,8 +58,16 @@ const help: Command = {
     const prefix = positionals.join(' ')
     // `help lol` / `astra lol --help` 只看一个领域，不必把 20 个都加载一遍
     const head = positionals[0]
-    const pool = head && (hasDomain(head) || head === 'db' || head === 'lib') ? await commandsFor(head) : await allCommands()
-    const visible = pool.filter((c) => !c.hidden && c.name.startsWith(prefix))
+    const pool = head && (await catalog()).byHead.has(head) ? await commandsFor(head) : await allCommands()
+    const who = currentIdentity()
+    const local = who.kind === 'owner' && who.source !== 'env'
+    const visible = pool.filter(
+      (c) =>
+        !c.hidden &&
+        (!c.localOnly || local) &&
+        c.name.startsWith(prefix) &&
+        (!c.provider || local || (c.provider.serviceRead && who.pluginScopes?.includes(scopeOf(c.name)))),
+    )
     if (visible.length === 0) throw new AstraError('NOT_FOUND', `没有以「${prefix}」开头的命令`, { exitCode: 4 })
     return {
       data: {
@@ -104,7 +113,9 @@ const configCmd: Command = {
   maxArgs: 3,
   async run({ positionals }) {
     const [action, key, value] = positionals
-    if (!action || action === 'list') return { data: { home: astraHome(), musicDir: musicRoot(), items: listConfig() } }
+    if (!action || action === 'list') return { data: {
+      home: astraHome(), ...(hasConfigKey('music.dir') ? { musicDir: musicRoot() } : {}), items: listConfig(),
+    } }
     if (action === 'get' && key) return { data: { key, value: getConfig(key) } }
     if (action === 'set' && key && value !== undefined) {
       setConfig(key, value)
@@ -213,7 +224,9 @@ const doctor: Command = {
   ],
   maxArgs: 0,
   async run() {
-    const { checks, summary } = await runDoctor()
+    const who = currentIdentity()
+    const { checks, summary } = await runDoctor(who.kind === 'owner' && who.source === 'file'
+      ? (await catalog()).diagnostics : [])
     // required 有失败才算整体不通过；domain 失败只影响对应能力
     const ok = summary.failedRequired === 0
     return {
@@ -274,6 +287,16 @@ const loginCmd: Command = {
   maxArgs: 2,
   async run({ positionals }) {
     const providers = (await loadAllDomains()).flatMap((d) => d.sessions ?? [])
+    if (
+      !providers.some((p) => p.domain === 'bili') &&
+      (await commandsFor('bili')).some((c) => c.name === 'bili account')
+    ) {
+      const who = currentIdentity()
+      if (who.kind === 'owner' && who.source === 'file')
+        providers.push((await import('./core/plugins/bili-session.ts')).biliProvider)
+      else if (positionals[0] === 'clear' && positionals[1] === 'bili')
+        throw new AstraError('FORBIDDEN', '只能由本机 owner 清除 B 站会话')
+    }
     if (positionals[0] === 'clear') {
       const name = positionals[1]
       const known = providers.map((p) => p.domain)
@@ -329,7 +352,12 @@ const backupCmd: Command = {
       if (!arg) throw new AstraError('INVALID_INPUT', '需要备份目录', { exitCode: 2, hint: '`astra backup list` 看有哪些' })
       const result = await restore(arg)
       return {
-        data: { ...result, note: '已用备份覆盖曲库；原库已改名保留，确认无误后可手动删除' },
+        data: {
+          ...result,
+          note: result.scope === 'business'
+            ? '已恢复业务表。当前授权、会话、插件、调度、任务、订阅和审计记录已保留'
+            : '已用备份覆盖曲库，原库已保留，确认无误后可手动删除',
+        },
         warnings: result.previousKept ? [`原库保留在 ${result.previousKept}`] : [],
       }
     }
@@ -394,7 +422,7 @@ const CORE_COMMANDS: Command[] = [
     name: 'mcp serve', summary: 'Serve Astra MCP over HTTPS', usage: 'astra mcp serve', maxArgs: 0,
     async run() {
       const { serve } = await import('./mcp.ts')
-      await serve(version(), await allCommands(), route)
+      await serve(version(), () => catalog(true).then(c => c.all), route)
       return { data: { transport: 'streamable-http' } }
     },
   },
@@ -403,26 +431,31 @@ const CORE_COMMANDS: Command[] = [
 
 setDomainEntries(DOMAINS)
 setPinnedEntry(import.meta.url)
+setRoute(route)
 
-/** 领域的命令。db / lib 是 core 自带的命令组，历史上排在 model 之后 —— 保持 help 输出顺序不变。 */
-function domainCommands(d: DomainModule): Command[] {
-  return d.name === 'model' ? [...d.commands, ...dbCommands, ...libCommands] : d.commands
+let cached: ReturnType<typeof createCatalog> | undefined
+let revision = -1
+let groups: Group[] | undefined
+
+function catalog(refresh = false) {
+  if (!cached || revision !== domainRevision || refresh) {
+    const url = typeof ASTRA_VERSION === 'string'
+      ? new URL('./legacy.json', import.meta.url)
+      : new URL('../.data/legacy.json', import.meta.url)
+    groups ??= JSON.parse(readFileSync(url, 'utf8')) as Group[]
+    revision = domainRevision
+    cached = createCatalog(version(), groups, CORE_COMMANDS, [...dbCommands, ...libCommands])
+  }
+  return cached
 }
 
-/** 全部命令（help、auth doctor 这种要看全量的场合；会加载所有领域）。 */
 async function allCommands(): Promise<Command[]> {
-  return [...CORE_COMMANDS, ...(await loadAllDomains()).flatMap(domainCommands)]
+  return (await catalog()).all
 }
 
-/**
- * 某个首词下能用的命令：首词是领域名就只加载那一个领域；是 db / lib 就不用加载任何领域；
- * 其它（`help` / `jobs` 这些 core 命令）也不加载领域。
- */
 async function commandsFor(head: string | undefined): Promise<Command[]> {
-  if (head === 'db') return dbCommands
-  if (head === 'lib') return libCommands
-  if (head && hasDomain(head)) return (await loadDomain(head)).commands
-  return CORE_COMMANDS
+  if (head === 'version') return [versionCmd]
+  return (await catalog()).byHead.get(head ?? '') ?? []
 }
 
 // 供 `astra auth doctor` 之类需要完整清单的命令读取（避免 import main 形成环）
@@ -505,10 +538,7 @@ async function main(): Promise<number> {
     // 顶层清单在 `bili foo` 这个上下文里没有任何帮助
     const group = bare[0] && (await commandGroup(bare[0])) ? bare[0] : null
     // 顶层清单只要名字，不必为了它把所有领域加载一遍；顺序与 help 一致（db / lib 跟在 model 后面）
-    const topLevel = [...new Set([
-      ...CORE_COMMANDS.filter((c) => !c.hidden).map((c) => c.name.split(' ')[0]!),
-      ...domainNames().flatMap((n) => (n === 'model' ? [n, 'db', 'lib'] : [n])),
-    ])]
+    const topLevel = [...(await catalog()).byHead.keys()]
     const hint = group
       ? `\`${group}\` 的子命令：${(await groupCommands(group)).map((c) => c.replace(`${group} `, '')).join(', ')}`
       : `运行 \`astra help\` 查看命令。顶层命令：${topLevel.join(', ')}`
@@ -520,6 +550,7 @@ async function main(): Promise<number> {
     return 0
   }
 
+  let completeSchedule:((status:string)=>Promise<void>)|undefined
   const controller = new AbortController()
   const onSignal = (): void => controller.abort()
   process.once('SIGINT', onSignal)
@@ -546,20 +577,61 @@ async function main(): Promise<number> {
           })
         }
         const principal = hit.principal
-        setIdentity({ id: principal.id, kind: principal.kind, name: principal.name, source: bearer.source, tokenId: hit.tokenId,
-          readPublicGithub: principal.kind === 'service' && routed.command.name.startsWith('github ')
-            && (await allowedPatterns(auth, principal)).includes(scopeOf(routed.command.name)),
+        setIdentity({
+          id: principal.id,
+          kind: principal.kind,
+          name: principal.name,
+          source: bearer.source,
+          tokenId: hit.tokenId,
+          ...(principal.kind === 'service' && routed.command.name === 'help'
+            ? { pluginScopes: await allowedPatterns(auth, principal) }
+            : {}),
+          readPublicGithub:
+            principal.kind === 'service' &&
+            routed.command.name.startsWith('github ') &&
+            (await allowedPatterns(auth, principal)).includes(scopeOf(routed.command.name)),
           // Sharing personal viewing history requires the exact query grant, never a wildcard.
-          readBiliHistory: principal.kind === 'service' && ['bili history stats', 'bili history search'].includes(routed.command.name)
-            && (await allowedPatterns(auth, principal)).includes(scopeOf(routed.command.name)),
+          readBiliHistory:
+            principal.kind === 'service' &&
+            ['bili history stats', 'bili history search'].includes(routed.command.name) &&
+            (await allowedPatterns(auth, principal)).includes(scopeOf(routed.command.name)),
           // Only an explicit grant permits sharing the local library. Wildcards do not opt in.
-          readOwnerAssets: principal.kind === 'service' && ['lib stats', 'lib find', 'lib where'].includes(routed.command.name)
-            && (await allowedPatterns(auth, principal)).includes('assets.read-owner'),
+          readOwnerAssets:
+            principal.kind === 'service' &&
+            ['lib stats', 'lib find', 'lib where'].includes(routed.command.name) &&
+            (await allowedPatterns(auth, principal)).includes('assets.read-owner'),
         })
         // 令牌只留在内存里：从环境删掉，子进程不会通过 /proc 继承到。
         setToken(bearer.token)
         delete process.env.ASTRA_TOKEN
         const scope = scopeOf(routed.command.name)
+        if (routed.command.provider && (principal.kind !== 'owner' || bearer.source !== 'file')) {
+          if (
+            principal.kind !== 'service' ||
+            !routed.command.provider.serviceRead ||
+            !(await allowedPatterns(auth, principal)).includes(scope)
+          )
+            throw new AstraError('FORBIDDEN', '插件只向已批准的服务账号开放精确授权的命令', { exitCode: 3 })
+        }
+        if (process.env.ASTRA_EXPECT_COMMAND) {
+          const via = checkHandoff(process.env.ASTRA_EXPECT_COMMAND, routed.command, currentIdentity())
+          delete process.env.ASTRA_EXPECT_COMMAND
+          if (via === 'schedule') {
+            const { acceptSchedule } = await import('./core/schedule.ts')
+            completeSchedule = await acceptSchedule(process.env.ASTRA_SCHEDULE_RUN)
+            delete process.env.ASTRA_SCHEDULE_RUN
+          } else {
+            const { permitted, cliMode, validateArgs } = await import('./core/mcp-policy.ts')
+            const grants = await allowedPatterns(auth, principal)
+            if (
+              principal.kind !== 'service' ||
+              cliMode(grants) !== (via === 'mcp.cli') ||
+              !permitted([routed.command], grants).length ||
+              !validateArgs(routed.command, routed.rest, via === 'mcp.cli')
+            )
+              throw new AstraError('FORBIDDEN', 'MCP 调用不再获准', { exitCode: 3 })
+          }
+        }
         const alwaysOpen = new Set(['help', 'version', 'auth.whoami', 'auth.status'])
         // 内部 worker：只能由 spawnWorker 拉起，且 runWorker 内部会按 owner 再校验一次任务归属
         const internal = scope.endsWith('._worker')
@@ -578,7 +650,11 @@ async function main(): Promise<number> {
         await auth.conn.close()
       }
     }
+    if (routed.command.localOnly && (currentIdentity().kind !== 'owner' || currentIdentity().source !== 'file')) {
+      throw new AstraError('FORBIDDEN', '此命令仅允许本机 owner 执行', { exitCode: 2 })
+    }
     const result = await routed.command.run({ ...parsed, signal: controller.signal })
+    await completeSchedule?.('ok')
     // 敏感读与批量操作留痕：只记命令与参数摘要，不记凭据（令牌已从环境删除）
     if (SENSITIVE_AUDIT.has(scopeOf(routed.command.name))) {
       const args = routed.rest.join(' ').slice(0, 120)
@@ -598,6 +674,7 @@ async function main(): Promise<number> {
   } catch (err) {
     const error = controller.signal.aborted ? new AstraError('CANCELLED', '已取消', { exitCode: 130 }) : toAstraError(err)
     if (error.code === 'INTERNAL' && process.env.ASTRA_DEBUG === '1') process.stderr.write(String((err as Error).stack) + '\n')
+    await completeSchedule?.('failed:' + error.code).catch(() => {})
     writeJson(failResult(error), pretty)
     return error.exitCode
   } finally {

@@ -16,6 +16,31 @@
 import { build } from 'esbuild'
 import { readFileSync, chmodSync, rmSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { legacyCatalog, writeCatalog } from './catalog.mjs'
+import { DOMAINS } from '../src/domains.ts'
+
+const profile = process.argv[2] ?? 'compat'
+if (!['compat', 'pilot', 'core'].includes(profile)) throw new Error('未知构建档案')
+const root = profile === 'compat' ? 'dist' : `.data/build/${profile}`
+const include = name => profile === 'compat' ||
+  (profile === 'pilot' ? name !== 'beatsaver' : ['auth', 'schedule'].includes(name))
+const groups = await legacyCatalog(include)
+// 源码入口只使用完整目录，精简构建不得重写它。
+if (profile === 'compat') writeCatalog('.data/legacy.json', groups)
+
+// 让试点构建的依赖图物理排除已迁出的领域，不能靠运行时过滤伪装成独立包。
+const profileDomains = {
+  name: 'profile-domains',
+  setup(b) {
+    b.onLoad({ filter: /[\\/]src[\\/]domains\.ts$/ }, () => ({
+      contents: `export const DOMAINS = [${groups.map(({ name }) => {
+        if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error('无效领域名')
+        return `{name:'${name}',load:async ()=>(await import('./${name}/manifest.ts')).domain}`
+      })}]`,
+      loader: 'ts',
+    }))
+  },
+}
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
@@ -56,7 +81,7 @@ const inlineSteamPem = {
 const stubLzma = {
   name: 'stub-lzma',
   setup(pluginBuild) {
-    pluginBuild.onLoad({ filter: /steam-user[\/]components[\/]cdn_compression\.js$/ }, (args) => {
+    pluginBuild.onLoad({ filter: /steam-user[\\/]components[\\/]cdn_compression\.js$/ }, (args) => {
       const source = readFileSync(args.path, 'utf8').replace(
         /const LZMA = requireWithFallback\('lzma-native', 'lzma'\);/,
         "const LZMA = { decompress() { throw new Error('这份构建没带 lzma：VZIP 压缩的 CDN 清单解不开（挂时长用不到）'); } };",
@@ -79,16 +104,19 @@ const banner = {
 }
 
 // 旧产物里的 chunk 文件名带哈希，不清掉会越积越多
-rmSync('dist', { recursive: true, force: true })
-const outdir = `dist/releases/${version}`
+const outdir = `${root}/releases/${version}`
+rmSync(outdir, { recursive: true, force: true })
 
-await build({
+const result = await build({
+  metafile: true,
   entryPoints: { astra: 'src/main.ts' },
   outdir,
   entryNames: '[name]',
   chunkNames: 'chunks/[name]-[hash]',
   outExtension: { '.js': '.mjs' },
   splitting: true,
+  // 精简档案移除编译期不可达的兼容分支，不能让其他域的默认路径继续留在发布字节中。
+  minifySyntax: profile === 'core',
   bundle: true,
   platform: 'node',
   target: 'node24',
@@ -97,16 +125,22 @@ await build({
   external: ['node:*'],
   // shebang 来自 src/main.ts 第一行，esbuild 会保留；banner 会排在 shebang 之后
   banner,
-  plugins: [inlineSteamPem, stubLzma],
-  define: { ASTRA_VERSION: JSON.stringify(version) },
+  plugins: [inlineSteamPem, stubLzma, ...(profile === 'compat' ? [] : [profileDomains])],
+  define: { ASTRA_VERSION: JSON.stringify(version), ASTRA_CORE_ONLY: String(profile === 'core') },
   legalComments: 'none',
   logLevel: 'warning',
 })
 
+for (const { name } of DOMAINS.filter(entry => !include(entry.name))) {
+  if (Object.keys(result.metafile.inputs).some(file => file.startsWith(`src/${name}/`))) {
+    throw new Error(`宿主仍含 ${name} 代码`)
+  }
+}
+writeCatalog(`${outdir}/legacy.json`, groups)
 // 入口桩。`__astraEntry` 告诉 main.ts「我是被桩当入口启动的」—— main 靠比对 argv[1]
 // 和自己的路径判断要不要执行，经桩启动时两者不同（见 src/main.ts 的 isEntry）。
 writeFileSync(
-  'dist/astra.mjs',
+  `${root}/astra.mjs`,
   [
     '#!/usr/bin/env node',
     `// astra ${version} 的入口桩（scripts/build.mjs 生成）。换版本 = 换这个文件；版本目录在 releases/ 下`,
@@ -115,9 +149,9 @@ writeFileSync(
     '',
   ].join('\n'),
 )
-chmodSync('dist/astra.mjs', 0o755)
+chmodSync(`${root}/astra.mjs`, 0o755)
 chmodSync(`${outdir}/astra.mjs`, 0o755)
 const chunks = readdirSync(`${outdir}/chunks`)
 const entryBytes = statSync(`${outdir}/astra.mjs`).size
 const total = chunks.reduce((n, f) => n + statSync(`${outdir}/chunks/${f}`).size, entryBytes)
-console.log(`dist/astra.mjs ${version}（入口 ${(entryBytes / 1024).toFixed(0)} KB + ${chunks.length} 块，共 ${(total / 1024 / 1024).toFixed(1)} MB → ${outdir}）`)
+console.log(`${root}/astra.mjs ${version}（入口 ${(entryBytes / 1024).toFixed(0)} KB + ${chunks.length} 块，共 ${(total / 1024 / 1024).toFixed(1)} MB → ${outdir}）`)

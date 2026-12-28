@@ -1,0 +1,122 @@
+import semver from 'semver'
+import { AstraError } from '../errors.ts'
+import type { Command } from '../command.ts'
+import { pluginContext } from './context.ts'
+import {resolveBundle} from './loader.ts'
+import {serviceKey,serviceCommands} from './state.ts'
+import { readInstalled, type PackageInfo } from './package.ts'
+import { revoked } from './registry.ts'
+import { snapshot, stale, type Body, type Snapshot } from './state.ts'
+
+export interface Host {
+  version: string
+  reserved: string[]
+  legacy: string[]
+  legacyCommands: Map<string, string[]>
+  replaceable: string[]
+}
+
+export function checkNamespace(id: string, host: Host, retired: string[]) {
+  if (host.reserved.includes(id) || (host.legacy.includes(id) &&
+    !(host.replaceable.includes(id) && retired.includes(id)))) {
+    throw new AstraError('PLUGIN_CONFLICT', id + ' 已由宿主或旧领域提供', { exitCode: 2 })
+  }
+}
+
+export function checkGraph(body: Body, metadata: Map<string, PackageInfo>, blocked: Map<string, string>) {
+  const pins = new Map(body.packages.map(p => [p.id, p]))
+  const done = new Set<string>()
+  function visit(id: string, trail: string[]): string | undefined {
+    if (blocked.has(id)) return blocked.get(id)
+    if (done.has(id)) return
+    if (trail.includes(id)) return '循环依赖：' + [...trail, id].join(' → ')
+    const info = metadata.get(id)
+    if (!info) return '缺失 ' + id
+    for (const [dep, range] of Object.entries(info.manifest.dependencies)) {
+      const target = pins.get(dep)
+      const issue = !target?.enabled ? '缺少已启用的 ' + dep
+        : Boolean(pins.get(id)?.signedAtSequence) !== Boolean(target.signedAtSequence) ? dep + ' 依赖来源不一致'
+        : !semver.satisfies(target.version, range) ? `需要 ${dep}@${range}，当前为 ${target.version}`
+        : visit(dep, [...trail, id])
+      if (issue) {
+        const reason = id + ' → ' + issue
+        blocked.set(id, reason)
+        return reason
+      }
+    }
+    done.add(id)
+  }
+  for (const pin of body.packages) if (pin.enabled) visit(pin.id, [])
+}
+
+/** 当前所有诊断只读文件和静态描述，不 import 包入口。 */
+export function inspect(body: Body, host: Host, pendingRevocations: readonly string[] = []) {
+  const metadata = new Map<string, PackageInfo>()
+  const blocked = new Map<string, string>()
+  for (const pin of body.packages) {
+    try {
+      checkNamespace(pin.id, host, body.retired)
+      // 预览不持久化索引，也要按刚验证的撤销清单计算命令差异。
+      if (pendingRevocations.includes(pin.sha256)) revoked()
+      const { manifest, commands } = readInstalled(pin, host.version)
+      metadata.set(pin.id, { manifest, commands })
+    } catch (e) {
+      blocked.set(pin.id, e instanceof AstraError ? e.message : '无法读取插件')
+    }
+  }
+  checkGraph(body, metadata, blocked)
+  return { metadata, blocked }
+}
+
+export function pluginCommands(base: Snapshot, host: Host, { metadata, blocked } = inspect(base.body, host)): Command[] {
+  return base.body.packages.flatMap(pin => {
+    const info = metadata.get(pin.id)
+    if (!info || !pin.enabled || blocked.has(pin.id)) return []
+    const approved =
+      pin.id === 'bili' && !!base.body.biliService && base.body.biliService === serviceKey(base.body.packages)
+    const result: Command[] = info.commands.map(({ path, handler, ...spec }) => {
+      const name = [pin.id, ...path].join(' ')
+      const serviceRead = approved && serviceCommands.includes(name)
+      return {
+        ...spec,
+        name,
+        localOnly: !serviceRead,
+        provider: { pluginId: pin.id, generation: base.generation, digest: pin.sha256, serviceRead },
+        async run(ctx) {
+          if (snapshot().generation !== base.generation) stale()
+          const bundle = resolveBundle(base, pin.id, host.version)
+          const { plugin, libraries } = await bundle.load()
+          const context = pluginContext(ctx, info.manifest.capabilities)
+          context.services.dependencies = libraries
+          if (pin.id === 'bili') {
+            const { nativeServices } = await import('./native.ts')
+            context.services.native = await nativeServices(bundle, name, ctx, libraries)
+            // B 站所有出网都走凭据代理，不回落到普通包的通用请求。
+            context.services.http.getJson = async (url, headers) =>
+              (await context.services.native!.request(url, headers ? { headers } : {})).json()
+          }
+          if (snapshot().generation !== base.generation) stale()
+          const output = await plugin.handlers[handler]!(context)
+          if (!output || output.data === undefined)
+            throw new AstraError('PLUGIN_PROTOCOL', pin.id + ' 未返回 data')
+          return output
+        },
+      }
+    })
+    if (info.manifest.hooks.includes('worker')) {
+      result.push({
+        name: pin.id + ' _worker',
+        summary: '执行后台任务',
+        usage: 'astra ' + pin.id + ' _worker <id>',
+        hidden: true,
+        localOnly: true,
+        minArgs: 1,
+        maxArgs: 1,
+        async run(ctx) {
+          return (await import('./native.ts')).workerCommand(host.version).run(ctx)
+        },
+      })
+    }
+    return result
+  })
+}

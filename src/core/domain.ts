@@ -73,6 +73,8 @@ export interface AdoptIdentity {
 export type AdoptIdentityResolver = (file: { abs: string; base: string; ext: string; kind: string }) => AdoptIdentity | null
 
 export interface DomainModule {
+  /** 接受通过本地已核准计划切换到同名独立包。 */
+  replaceable?: boolean
   /** 目录名，也是命令首词。 */
   name: string
   /** 允许 import 的其他领域（如 cloud 用 quark 的适配器）。 */

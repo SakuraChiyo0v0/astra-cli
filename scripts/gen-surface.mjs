@@ -2,8 +2,12 @@
 import { writeFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { legacyCatalog, writeCatalog } from './catalog.mjs'
 
 process.env.ASTRA_HOME = mkdtempSync(path.join(tmpdir(), 'astra-surface-'))
+delete process.env.ASTRA_PLUGIN_HOME
+delete process.env.ASTRA_PLUGIN_STORE
+writeCatalog('.data/legacy.json', await legacyCatalog())
 const { surface } = await import('../tests/golden/surface.ts')
 const out = new URL('../tests/fixtures/surface.json', import.meta.url)
 writeFileSync(out, JSON.stringify(await surface(), null, 2) + '\n')

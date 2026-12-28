@@ -11,6 +11,8 @@ import { maybeProxiedRequest } from './proxy.ts'
 import { progress } from './output.ts'
 
 export interface HttpOptions {
+  // 凭据代理禁止跨请求跟随重定向。代理传输本身只发送单次请求。
+  redirect?: 'error' | 'manual'
   method?: string
   headers?: Record<string, string>
   body?: string
@@ -68,6 +70,8 @@ export async function httpRequest(url: string, options: HttpOptions = {}): Promi
         await sleep(500 * (attempt + 1))
         continue
       }
+      if (options.redirect === 'error' && proxied.status >= 300 && proxied.status < 400)
+        throw new AstraError('HTTP_ERROR', '凭据请求不能重定向')
       return new Response(proxied.body, { status: proxied.status, headers: proxied.headers })
     }
 
@@ -76,6 +80,7 @@ export async function httpRequest(url: string, options: HttpOptions = {}): Promi
     const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout
     try {
       const init: RequestInit = { method, signal }
+      if (options.redirect) init.redirect = options.redirect
       if (options.headers) init.headers = options.headers
       if (options.body !== undefined) init.body = options.body
       const response = await fetch(url, init)

@@ -25,6 +25,7 @@ export interface Identity {
   tokenId?: string
   readOwnerAssets?: boolean
   readBiliHistory?: boolean
+  pluginScopes?: string[]
   readPublicGithub?: boolean
 }
 
