@@ -9,6 +9,7 @@ import { openStore, type Store } from './store.ts'
 import { discover, history, search, snapshot, sync } from './library.ts'
 import { add, poll, subscription, subscriptions } from './watch.ts'
 import { monitor } from './monitor.ts'
+import { apply, draft, graph, lists, preview, readPlan, stars } from './lists.ts'
 
 const limit: OptionSpec = { type: 'string', description: '返回条数' }
 const event: OptionSpec = { type: 'string', description: 'release（默认）/ commit / issue / pr / author（用户公开动态）' }
@@ -32,14 +33,18 @@ function publicLogin() {
   }
 }
 
-function command(spec: Omit<Command, 'run'>, run: (db: Store, get: Get, ctx: CommandContext) => Promise<CommandResult>): Command {
+function command(spec: Omit<Command, 'run'>, run: (db: Store, get: Get, ctx: CommandContext, account: string) => Promise<CommandResult>): Command {
   return {
     maxArgs: 0, ...spec,
     name: 'github ' + spec.name, usage: 'astra github ' + spec.usage,
-    notes: ['GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。', ...spec.notes ?? []],
+    notes: spec.name === 'library organize' ? ['仅本机 owner。--apply 会创建公开列表并补充归属，不移出列表，不改变 Star。']
+      : ['GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。', ...spec.notes ?? []],
     async run(ctx) {
       const identity = currentIdentity()
       const login = publicLogin()
+      if (login && (spec.name === 'library lists' || spec.name === 'library organize')) {
+        throw new AstraError('FORBIDDEN', '收藏管理仅支持本机 owner 的 gh 登录')
+      }
       if (identity.kind !== 'owner') {
         if (!login || identity.kind !== 'service' || !identity.readPublicGithub || ctx.values.notify ||
             !['library', 'discover', 'monitor'].includes(spec.name)) {
@@ -51,7 +56,7 @@ function command(spec: Omit<Command, 'run'>, run: (db: Store, get: Get, ctx: Com
       const user = await get<{ id: number; login: string }>('user')
       const db = await openStore(login ? 'public:' + user.id : user.id)
       try {
-        const result = await run(db, get, ctx)
+        const result = await run(db, get, ctx, user.login)
         return { ...result, data: { account: user.login, access: login ? 'public' : 'gh', ...result.data as object } }
       } finally {
         await db.conn.close()
@@ -66,6 +71,39 @@ export const domain = defineDomain({
     command({
       name: 'library sync', summary: '完整同步 Star 收藏和仓库摘要到 Astra', usage: 'library sync',
     }, async (db, get) => ({ data: await sync(db, get) })),
+    command({
+      name: 'library lists', summary: '查看 GitHub 收藏列表及成员', usage: 'library lists',
+    }, async (_, __, ctx, account) => {
+      const state = await lists(graph(ctx.signal), account)
+      const items = state.lists.map(l => ({ id: l.id, name: l.name, private: l.isPrivate, repos: l.items.nodes }))
+      return { data: { items }, table: { headers: ['列表', '可见性', '仓库数'],
+        rows: items.map(i => [i.name, i.private ? '私有' : '公开', i.repos.length]) } }
+    }),
+    command({
+      name: 'library organize', summary: '按审核方案预览或补充 GitHub 收藏分类',
+      usage: 'library organize [--plan <json>] [--preview|--apply]',
+      options: {
+        plan: { type: 'string', description: '本地审核方案 JSON 文件' },
+        preview: { type: 'boolean', description: '只预览（默认）。未给方案时导出待分类清单' },
+        apply: { type: 'boolean', description: '执行指定方案，创建缺少的公开列表并补入仓库' },
+      },
+    }, async (_, __, { values, signal }, account) => {
+      if (values.apply && (!values.plan || values.preview)) throw invalidInput('--apply 需要 --plan 且不能与 --preview 同用')
+      const q = graph(signal)
+      const plan = values.plan ? await readPlan(String(values.plan)) : null
+      const current = await stars(q, account)
+      const state = await lists(q, account)
+      if (!plan) {
+        const data = draft(state, current)
+        return { data, table: { headers: ['仓库', '已有列表', '主分类', '依据'],
+          rows: data.items.map(i => [i.repo, i.existing.join('、'), i.primary, i.reason]) } }
+      }
+      const report = preview(state, current, plan)
+      if (values.apply) await apply(q, account, report, signal)
+      return { data: { mode: values.apply ? 'applied' : 'preview', ...report },
+        table: { headers: ['仓库', '已有列表', '主分类', '操作'],
+          rows: report.items.map(i => [i.repo, i.existing.join('、'), i.primary, i.action]) } }
+    }),
     command({
       name: 'library', summary: '搜索已同步的名称、简介、主题、语言和中文分类',
       usage: 'library [关键词...] [--days 30] [--limit 20]', maxArgs: Infinity,

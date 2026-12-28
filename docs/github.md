@@ -19,6 +19,30 @@ astra github discover history
 
 发现会刷新快照。默认轮换公开收藏的高频主题，缺少主题时从热门项目开始。也可直接给 GitHub 仓库搜索条件。每个查询从近 90 天有推送的公开、未归档、非 Fork 仓库中取最多 50 个候选，按主题重合度、语言和 Star 数排序。按仓库 ID 排除已收藏和推荐过的项目。预览不记历史。正式推荐支持 `--notify`，通知全失败时不记历史。
 
+## GitHub 收藏列表
+
+仅本机 owner 使用已登录的 gh。公开模式、MCP 设备和机器人都不能使用这两个命令。
+
+```sh
+astra github library lists --table
+astra github library organize --preview --table
+astra github library organize --preview --plan plan.json
+astra github library organize --apply --plan plan.json
+```
+
+不带方案时，按仓库名、简介和主题生成候选，优先保留已有列表。查看 JSON 的 `data.items` 获取判断依据，取 `data.plan` 保存为独立的 UTF-8 JSON 文件。草稿默认全部暂缓。逐个核实主分类，仅将同意的项目改为 `"hold":false`。例如在 PowerShell 7 中可以运行以下命令生成新草稿。
+
+```powershell
+$result = astra github library organize --preview | ConvertFrom-Json
+if ($result.ok) { $result.data.plan | ConvertTo-Json -Depth 8 | Out-File -NoClobber -Encoding utf8 plan.json }
+```
+
+文件包含 `account`（GitHub 登录名）和 `items`。每项包含 GraphQL 仓库节点 `id`、完整仓库名 `repo`、列表名 `primary` 和布尔值 `hold`。可只选部分仓库，不在方案内的不会处理。方案可能含私有仓库名称，应保留在本地。
+
+先核对带方案预览的 `create`（将创建的公开列表）、`add`、`keep` 和 `hold`，再显式执行。仅管理列表，不改 Star。写入需 gh 的 `user` 权限，这也允许修改个人资料。授权不足时不会自动扩权。
+
+每批临写前重新读取归属并保留原列表，不处理暂缓、私有或已归档项目。执行期间请避免同时编辑同一仓库的列表。GitHub 没有批量事务，写入失败时已完成的部分可能保留。重新预览原方案，核实差异后可继续执行。完成后再次预览，应看到 `add` 为零。
+
 ## 订阅
 
 ```sh

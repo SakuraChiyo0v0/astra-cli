@@ -4452,6 +4452,28 @@
       ]
     },
     {
+      "command": "github library lists",
+      "summary": "查看 GitHub 收藏列表及成员",
+      "usage": "astra github library lists",
+      "options": {},
+      "notes": [
+        "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。"
+      ]
+    },
+    {
+      "command": "github library organize",
+      "summary": "按审核方案预览或补充 GitHub 收藏分类",
+      "usage": "astra github library organize [--plan <json>] [--preview|--apply]",
+      "options": {
+        "--plan <value>": "本地审核方案 JSON 文件",
+        "--preview": "只预览（默认）。未给方案时导出待分类清单",
+        "--apply": "执行指定方案，创建缺少的公开列表并补入仓库"
+      },
+      "notes": [
+        "仅本机 owner。--apply 会创建公开列表并补充归属，不移出列表，不改变 Star。"
+      ]
+    },
+    {
       "command": "github library",
       "summary": "搜索已同步的名称、简介、主题、语言和中文分类",
       "usage": "astra github library [关键词...] [--days 30] [--limit 20]",
