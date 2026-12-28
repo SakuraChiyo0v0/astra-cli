@@ -1,5 +1,5 @@
 // SDK 1.2 的宿主侧白名单。保持与插件仓 domain-sdk/services.json 一致，禁止转发未声明的导出。
-import { createDomainEntry, createDomainJobs, guardDomainIO } from './domain-jobs.ts'
+import { createDomainEntry, createDomainJobs, domainSignal, guardDomainIO } from './domain-jobs.ts'
 import type { Bundle } from './loader.ts'
 import * as s0 from '../audio-tags.ts'
 import * as s1 from '../audit.ts'
@@ -25,6 +25,19 @@ import * as s22 from '../qr.ts'
 import * as s23 from '../sessions.ts'
 import * as s24 from '../state.ts'
 import * as s25 from '../template.ts'
+
+function requestOptions<T extends { signal?: AbortSignal }>(options: T) {
+  const signal = domainSignal(options.signal)
+  return signal ? { ...options, signal } : options
+}
+
+function binary(run: typeof s12.runBinary) {
+  return guardDomainIO((source: string, args: string[], signal?: AbortSignal, timeout?: number) => {
+    const abort = domainSignal(signal)
+    abort?.throwIfAborted()
+    return run(source, args, abort, timeout)
+  })
+}
 const shared = Object.freeze({
   'audio-tags': Object.freeze({
     audioPayload: s0.audioPayload,
@@ -58,14 +71,20 @@ const shared = Object.freeze({
   }),
   ffmpeg: Object.freeze({
     ffmpegPath: s12.ffmpegPath,
-    probe: guardDomainIO(s12.probe),
-    runBinary: guardDomainIO(s12.runBinary),
-    runFfmpeg: guardDomainIO(s12.runFfmpeg),
-    runFfprobe: guardDomainIO(s12.runFfprobe),
+    probe: guardDomainIO((file: string, configured: string, signal?: AbortSignal) =>
+      s12.probe(file, configured, domainSignal(signal)),
+    ),
+    runBinary: binary(s12.runBinary),
+    runFfmpeg: binary(s12.runFfmpeg),
+    runFfprobe: binary(s12.runFfprobe),
   }),
   http: Object.freeze({
-    httpJson: guardDomainIO(s13.httpJson),
-    httpRequest: guardDomainIO(s13.httpRequest),
+    httpJson: guardDomainIO((url: string, options: s13.HttpOptions = {}) =>
+      s13.httpJson(url, requestOptions(options)),
+    ),
+    httpRequest: guardDomainIO((url: string, options: s13.HttpOptions = {}) =>
+      s13.httpRequest(url, requestOptions(options)),
+    ),
     safeHost: s13.safeHost,
   }),
   identity: Object.freeze({ currentIdentity: s14.currentIdentity }),
@@ -75,7 +94,9 @@ const shared = Object.freeze({
   paths: Object.freeze({ ensureDir: s19.ensureDir, homePath: s19.homePath }),
   'private-file': Object.freeze({ writePrivateFile: s20.writePrivateFile }),
   proxy: Object.freeze({
-    proxiedRequest: guardDomainIO(s21.proxiedRequest),
+    proxiedRequest: guardDomainIO((url: string, options: s21.ProxiedRequestOptions = {}) =>
+      s21.proxiedRequest(url, requestOptions(options)),
+    ),
     proxyConfig: s21.proxyConfig,
     shouldProxy: s21.shouldProxy,
   }),

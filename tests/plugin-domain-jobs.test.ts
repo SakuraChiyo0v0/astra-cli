@@ -206,6 +206,36 @@ test('放弃必须精确指定已停止任务，保留元数据及条目，且�
 
 const ctx = (...positionals: string[]) => ({ positionals, signal: new AbortController().signal, values: {} })
 
+test('业务请求同时响应宿主取消和插件自己的取消，两个调用不互相中止', async (t) => {
+  const { runDomainCommand } = await import('../src/core/plugins/domain-jobs.ts')
+  const { domainServices } = await import('../src/core/plugins/domain-services.ts')
+  activate(fixture('novel', '1.0.0', ['get']))
+  const pack = resolveBundle(snapshot(), 'novel', '2.0.0')
+  const http = domainServices(pack).http
+  const observed = new Map<string, AbortSignal>()
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.ok(init.signal)
+    observed.set(url, init.signal)
+    return new Response('ok')
+  })
+  const pair = () => ({ host: new AbortController(), plugin: new AbortController() })
+  const one = pair(),
+    two = pair()
+  const request = (url: string, signals: ReturnType<typeof pair>) =>
+    runDomainCommand(pack, 'novel get', { ...ctx(), signal: signals.host.signal }, async () => {
+      const result = await http.httpRequest(url, { signal: signals.plugin.signal, retries: 0 })
+      await result.text()
+    })
+  const a = 'https://fixture.invalid/a',
+    b = 'https://fixture.invalid/b'
+  await Promise.all([request(a, one), request(b, two)])
+  one.host.abort()
+  assert.equal(observed.get(a)?.aborted, true)
+  assert.equal(observed.get(b)?.aborted, false)
+  two.plugin.abort()
+  assert.equal(observed.get(b)?.aborted, true)
+})
+
 test('旧记录按业务域诊断，早期无 domain 的历史任务算音乐，取消后可恢复项仍阻止接管', async () => {
   const { pendingDomainJobs, protectDomainJobs } = await import('../src/core/plugins/domain-jobs.ts')
   const legacy = await jobs.createJob(input('music'))

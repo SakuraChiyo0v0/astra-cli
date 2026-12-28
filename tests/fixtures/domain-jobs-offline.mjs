@@ -66,7 +66,12 @@ globalThis.fetch = async (input, init) => {
       return new Response('<article></article>')
     if (chapter.startsWith('42')) {
       const gate = join(root, 'release-' + chapter.slice(0, 4))
-      for (let i = 0; i < 500 && !existsSync(gate); i++) await delay(100)
+      try {
+        for (let i = 0; i < 500 && !existsSync(gate); i++) await delay(100, undefined, { signal: init?.signal })
+      } catch (error) {
+        if (init?.signal?.aborted) log('aborted-' + chapter)
+        throw error
+      }
     }
     return new Response(`<article class="card mb-4"><p>这是离线生成的测试段落${chapter}。</p></article>`)
   }

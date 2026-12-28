@@ -10,6 +10,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -32,7 +33,7 @@ const payload = await verifyRelease(source, resolve(assets), resolve(signature))
 const hash = (data) => createHash('sha256').update(data).digest('hex')
 const sum = (file) => hash(readFileSync(file))
 assert.equal(sum(archive), '56656b1e126644e47130ff4877b8ed90030b3614361f3bdd9e2e2e2ac3671c86')
-const root = mkdtempSync(join(resolve(scratch ?? tmpdir()), 'verify-upgrade-'))
+const root = mkdtempSync(join(realpathSync.native(resolve(scratch ?? tmpdir())), 'verify-upgrade-'))
 const pack = join(root, '完整发行包 测试')
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => /^(path|systemroot|windir|pathext|temp|tmp|comspec|lang)$/i.test(k)),

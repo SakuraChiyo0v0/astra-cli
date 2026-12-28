@@ -276,6 +276,13 @@ interface Invocation {
 }
 const invocations = new AsyncLocalStorage<Invocation>()
 
+// Linux 上 SIGTERM 先取消命令。插件没有显式传 signal 时，宿主仍要中止在途请求。
+export function domainSignal(local?: AbortSignal) {
+  const host = invocations.getStore()?.ctx.signal
+  if (!host || local === host) return local
+  return local ? AbortSignal.any([host, local]) : host
+}
+
 async function check(scope: Invocation) {
   const { bundle, worker } = scope
   scope.ctx.signal.throwIfAborted()

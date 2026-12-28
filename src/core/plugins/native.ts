@@ -34,10 +34,20 @@ export async function nativeServices(
   }
   const created = new Set<string>()
   const observed = new Map<string, SubscriptionRow>()
+  const credentials = credentialServices(command, owner, check)
+  const media = mediaServices(command, owner, ctx.values.out, check)
+  const signal = (requested?: AbortSignal) =>
+    requested && requested !== ctx.signal ? AbortSignal.any([requested, ctx.signal]) : ctx.signal
   return {
     dependencies,
-    ...credentialServices(command, owner, check),
-    ...mediaServices(command, owner, ctx.values.out, check),
+    session: {
+      ...credentials.session,
+      poll: (key, local) => credentials.session.poll(key, signal(local)),
+    },
+    request: (url, options) => credentials.request(url, { ...options, signal: signal(options?.signal) }),
+    ...media,
+    probe: (file, configured, local) => media.probe(file, configured, signal(local)),
+    runFfmpeg: (configured, args, local, timeout) => media.runFfmpeg(configured, args, signal(local), timeout),
     history: historyService(command, owner, !!identity.readBiliHistory, check),
     subscriptions: subscriptionService(command, owner, check, observed, job ? ctx.positionals[0] : undefined),
     progress: (name, fields) => {

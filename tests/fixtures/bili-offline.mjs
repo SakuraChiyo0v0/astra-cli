@@ -33,7 +33,13 @@ globalThis.fetch = async (url, options = {}) => {
   if (hostname === 'media.bilivideo.com') {
     if (cfg.blockMedia && (!cfg.onlyPage || String(cfg.onlyPage) === q.get('cid'))) {
       event('held')
-      for (let i = 0; i < 500 && !existsSync(join(root, 'go')); i++) await delay(50)
+      try {
+        for (let i = 0; i < 500 && !existsSync(join(root, 'go')); i++)
+          await delay(50, undefined, { signal: options.signal })
+      } catch (error) {
+        if (options.signal?.aborted) event('media-aborted')
+        throw error
+      }
     }
     if (cfg.failMedia) return new Response(null, { status: 403 })
     return new Response(readFileSync(join(root, pathname === '/video' ? 'silent.mp4' : 'silent.m4a')))

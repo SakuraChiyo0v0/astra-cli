@@ -28,6 +28,10 @@ export function ffprobePath(configured: string): string {
 
 export function runBinary(bin: string, args: string[], signal?: AbortSignal, timeoutMs = 600_000): Promise<RunResult> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new AstraError('CANCELLED', '已取消', { exitCode: 130 }))
+      return
+    }
     const child = spawn(bin, args, { windowsHide: true })
     let stdout = ''
     let stderr = ''

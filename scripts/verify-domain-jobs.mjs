@@ -406,6 +406,9 @@ async function lifecycle() {
   await cli('job abandon ' + first + ' --confirm ' + first, { error: 'JOB_RUNNING' })
   await cli('novel job cancel ' + first)
   await settled(first, 'cancelled')
+  // POSIX 发 SIGTERM，由宿主的 AbortSignal 中止请求。Windows 会直接终止进程。
+  if (process.platform !== 'win32') assert.equal(events('aborted-42011'), 1)
+  assert.equal(events('chapter-42012'), 0)
   touch('release-4201')
   await cli('job resume ' + first)
   assert.equal((await settled(first, 'done')).done, 2)

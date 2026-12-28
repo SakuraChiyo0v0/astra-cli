@@ -29,7 +29,14 @@ jobs:
           cache: npm
       - name: 准备 Linux 媒体工具
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg python3-pil
+          mkdir "$RUNNER_TEMP/media-python"
+          ln -s /usr/bin/python3 "$RUNNER_TEMP/media-python/python3"
+          "$RUNNER_TEMP/media-python/python3" -c 'import PIL, sqlite3'
+          echo "$RUNNER_TEMP/media-python" >> "$GITHUB_PATH"
       - name: 准备 Windows 媒体工具
         if: runner.os == 'Windows'
         shell: pwsh

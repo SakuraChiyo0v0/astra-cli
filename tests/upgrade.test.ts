@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -22,7 +23,8 @@ const sum = (name: string) => hash(readFileSync(name))
 function prepare() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519')
   const der = publicKey.export({ type: 'spki', format: 'der' })
-  const root = mkdtempSync(join(tmpdir(), 'astra 升级-'))
+  // Windows runner 的 TEMP 可为短目录名。使用物理目录，升级器仍拒绝别名和链接。
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'astra 升级-'))
   const pack = join(root, '发行'),
     target = join(root, '主程序'),
     home = join(root, '状态')
