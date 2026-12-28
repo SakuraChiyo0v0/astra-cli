@@ -309,6 +309,22 @@ function listCommand(kind: ListKind, extra: { name?: string; hidden?: boolean } 
   }
 }
 
+const folders: Command = {
+  name: 'douyin folders',
+  summary: '列出抖音自建收藏夹的名称、ID 和作品数。全部收藏作品用 douyin collects',
+  usage: 'astra douyin folders [--cursor <n>]',
+  options: { cursor: { type: 'string', description: '上一页的 nextCursor，默认从头取 20 个收藏夹' } },
+  minArgs: 0,
+  maxArgs: 0,
+  async run({ values, signal }) {
+    const session = loadSession()
+    if (!session) throw new AstraError('DOUYIN_NOT_LOGGED_IN', '还没登录', { exitCode: 3 })
+    const cursor = String(values.cursor ?? '0')
+    if (!/^\d+$/.test(cursor)) throw invalidInput('--cursor 需要数字游标')
+    return okResult(await fetchCollects({ cookie: session.cookie, signal }, cursor))
+  },
+}
+
 const likes = listCommand('like')
 const collects = listCommand('collect')
 /** 老名字（0.32.0 当天写过一版），保留成隐藏别名，指向「喜欢」。 */
@@ -606,7 +622,7 @@ const doctor: Command = {
         if (me.loggedIn) {
           try {
             const cols = await fetchCollects({ cookie: session.cookie, signal })
-            checks.collects = { ok: true, detail: `${cols.length} 个收藏夹` }
+            checks.collects = { ok: true, detail: `${cols.total ?? cols.folders.length} 个收藏夹` }
           } catch (err) {
             checks.collects = { ok: false, detail: (err as Error).message }
           }
@@ -637,4 +653,4 @@ const doctor: Command = {
   },
 }
 
-export const douyinCommands: Command[] = [get, info, hot, related, comments, likes, collects, favAlias, login, whoami, logout, doctor, listsCmd, syncCmd, ]
+export const douyinCommands: Command[] = [get, info, hot, related, comments, likes, collects, folders, favAlias, login, whoami, logout, doctor, listsCmd, syncCmd, ]

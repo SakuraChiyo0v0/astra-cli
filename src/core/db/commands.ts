@@ -7,6 +7,7 @@
  * - `db backup` / `db export`：产出文件
  * - `db restore` / `db import`：会覆盖数据，走二次确认令牌
  */
+import { snapshot } from './snapshot.ts'
 import path from 'node:path'
 import { invalidInput } from '../errors.ts'
 import { consume, prepare } from '../confirm.ts'
@@ -21,6 +22,13 @@ import { importLegacyState } from './import-state.ts'
 const PURPOSE = 'db'
 
 export const dbCommands: Command[] = [
+  {
+    name: 'db snapshot',
+    summary: 'NAS 资产库压缩快照，保留最近七个成功日和十二个月度版本',
+    usage: 'astra db snapshot',
+    maxArgs: 0,
+    async run() { return { data: await snapshot() } },
+  },
   {
     name: 'db ping',
     summary: '检查数据库连通性',

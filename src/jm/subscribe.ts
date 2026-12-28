@@ -211,7 +211,7 @@ export async function runJmSubscription(idOrPrefix: string, options: { signal?: 
  */
 export async function recordJmSubscriptionChapters(subscriptionId: string, jobId: string): Promise<void> {
   const rows = await all<{ native_id: string; meta: string | null }>(
-    "select native_id, meta from job_items where job_id = ? and status in ('downloaded', 'skipped')",
+    "select native_id, meta from job_items where job_id = ? and status in ('downloaded', 'skipped') and (error is null or error not like '[ASSET_HELD]%')",
     [jobId],
   )
   if (rows.length === 0) return

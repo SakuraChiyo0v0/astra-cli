@@ -1,3 +1,4 @@
+import { guard } from '../core/db/retention.ts'
 /**
  * 漫画域的后台任务：一个任务 = 一部作品的一批话 / 卷，一项 = 一话（或一卷）。
  *
@@ -158,6 +159,7 @@ export async function withQuotaWait<T>(
 }
 
 async function downloadChapter(meta: ChapterItemMeta, itemId: string, shared: Map<string, unknown>): Promise<ItemOutcome> {
+  await guard([`comic-${meta.source}:${meta.comicId}/${itemId}`])
   const source = sourceByName(meta.source)
   const dir = chapterDir(meta.title, meta.group, meta.dir)
   try {

@@ -39,6 +39,7 @@ export interface LoadedLxSource {
   version: string
   description: string
   sources: Record<string, LxSourceDecl>
+  search?: (platform: string, keyword: string, title?: string) => Promise<unknown>
   musicUrl: (platform: string, quality: string, info: LxMusicInfo, timeoutMs?: number) => Promise<string>
 }
 
@@ -203,6 +204,16 @@ export async function loadLxSource(code: string, filename: string, options: Load
     version: meta.version,
     description: meta.description,
     sources,
+    async search(platform, keyword, title) {
+      let timer: NodeJS.Timeout | undefined
+      try {
+        const result = await Promise.race([
+          Promise.resolve().then(() => handler({action:'musicSearch',source:platform,info:{keyword,title,page:1,pagesize:15}})),
+          new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('search timeout')),10000)}),
+        ])
+        return JSON.parse(JSON.stringify(result))
+      } finally {clearTimeout(timer)}
+    },
     async musicUrl(platform, quality, info, timeoutMs = 60_000) {
       let timer: NodeJS.Timeout | undefined
       try {

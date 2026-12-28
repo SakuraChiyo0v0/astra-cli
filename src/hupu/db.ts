@@ -111,15 +111,12 @@ export async function savePost(db: Database, post: HupuPostRow, raw?: unknown): 
 
 export async function searchPosts(db: Database, keyword: string, limit: number): Promise<HupuPostRow[]> {
   const t = (name: string) => tableName(db.dialect.name, name)
-  const pg = db.dialect.name === 'postgres'
-  const p1 = pg ? '$1' : '?'
-  const p2 = pg ? '$2' : '?'
   const rows = await db.conn.query<Record<string, unknown>>(
     `select * from ${t('hupu_post')}
-      where title like ${p1} or content like ${p1}
+      where title like ? or content like ?
       order by fetched_at desc
-      limit ${p2}`,
-    [`%${keyword}%`, limit],
+      limit ?`,
+    [`%${keyword}%`, `%${keyword}%`, limit],
   )
   return rows.map(toRow)
 }

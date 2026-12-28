@@ -238,6 +238,19 @@ export async function playlistTracks(playlistId: string, signal?: AbortSignal): 
   return { name: playlist.name, total: playlist.trackCount ?? tracks.length, tracks, coverUrl: playlist.coverImgUrl ? playlist.coverImgUrl.replace(/^http:/, 'https:') : null }
 }
 
+export async function artistSongs(id: string, signal: AbortSignal): Promise<Track[]> {
+  const tracks: Track[] = []
+  for (let offset = 0; offset < 1000; offset += 200) {
+    const body = await get<CodeBody & { songs?: RawSong[]; more?: boolean }>(
+      '/api/v1/artist/songs?id=' + encodeURIComponent(id) + '&limit=200&offset=' + offset + '&order=hot',
+      '歌手曲目', signal)
+    if (!body.songs?.length) break
+    tracks.push(...body.songs.map(toTrack))
+    if (!body.more) break
+  }
+  return tracks
+}
+
 export async function artistTopTracks(artistId: string, signal?: AbortSignal): Promise<{ name: string; tracks: Track[] }> {
   const body = await get<CodeBody & { artist?: { name: string }; hotSongs?: RawSong[] }>(`/api/v1/artist/${encodeURIComponent(artistId)}`, '歌手', signal)
   if (!body.artist) throw new AstraError('NOT_FOUND', `网易云没有歌手 ${artistId}`, { exitCode: 4 })

@@ -77,3 +77,28 @@ test('路径不在任何 root 里时返回 false，不抛错', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('音乐影子写入使用完整文件摘要，保留音频流摘要在曲库', async () => {
+  const { mirrorTrack } = await import('../src/core/db/mirror.ts')
+  const { fileSha256 } = await import('../src/core/db/library.ts')
+  const { createHash } = await import('node:crypto')
+  const dir = mkdtempSync(path.join(tmpdir(), 'astra-track-'))
+  const file = path.join(dir, 'track.mp3')
+  const audio = Buffer.from('payload')
+  writeFileSync(file, Buffer.concat([Buffer.from('49443304000000000000', 'hex'), audio]))
+  const dbFile = path.join(dir, 'astra.db')
+  const db: Database = { conn: new SqliteConn(dbFile), dialect: sqliteDialect, url: 'sqlite:' + dbFile }
+  process.env.ASTRA_DB_URL = db.url
+  try {
+    await migrate(db)
+    await addRoot(db, 'music', dir)
+    assert.equal(await mirrorTrack({ platform: 'test', id: '1', title: 'track', artists: [], album: null,
+      durationMs: null, path: file, audioSha256: createHash('sha256').update(audio).digest('hex') }), true)
+    const [row] = await db.conn.query<{ sha256: string }>('select sha256 from files')
+    assert.equal(row!.sha256, await fileSha256(file))
+  } finally {
+    await db.conn.close()
+    delete process.env.ASTRA_DB_URL
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

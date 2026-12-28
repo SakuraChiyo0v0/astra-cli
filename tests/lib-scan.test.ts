@@ -181,3 +181,34 @@ test('有文件引用的 root 不能删', async () => {
     await close()
   }
 })
+
+test('章节目录和已有分页不误报缺失，整库离线时保留原状态', async () => {
+  const { db,root,close } = setup()
+  try {
+    await migrate(db)
+    const r = await addRoot(db,'test',root)
+    await recordDownload(db,{platform:'comic-test',nativeId:'ch',title:'ch',kind:'comic'},
+      {rootId:r.id,relPath:'A',size:4096})
+    await seed(db,root,'A/001.jpg','page')
+    assert.equal((await scan(db)).missing.length,0)
+    renameSync(root,root+'-offline')
+    const result = await scan(db)
+    assert.equal(result.missing.length,0)
+    assert.equal((await stats(db)).present,2)
+    assert.deepEqual(result.unavailableRoots,['test'])
+  } finally { await close() }
+})
+
+test('旧文件 inode 被复用，尺寸不同不可按改名认领',async()=>{
+  const {db,root,close}=setup()
+  try {
+    await migrate(db)
+    await seed(db,root,'A/old.flac','short')
+    await scan(db)
+    renameSync(path.join(root,'A/old.flac'),path.join(root,'A/new.flac'))
+    writeFileSync(path.join(root,'A/new.flac'),'different and longer')
+    const result=await scan(db)
+    assert.equal(result.moved.length,0)
+    assert.equal(result.missing.length,1)
+  } finally {await close()}
+})

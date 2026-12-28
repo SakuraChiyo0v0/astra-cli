@@ -372,22 +372,43 @@ export async function fetchComments(awemeId: string, cursor = 0, options: ApiOpt
 }
 
 /** 收藏夹（用户自己建的夹子）列表。 */
-export async function fetchCollects(options: ApiOptions = {}): Promise<{ id: string; name: string; count: number | null }[]> {
-  const body = (await signedGet('/aweme/v1/web/collects/list/', [
-    ['count', '20'],
-    ['cursor', '0'],
-  ], options)) as { collects_list?: { collects_id?: string; collects_name?: string; total_number?: number }[]; status_code?: number }
+interface FolderPage {
+  collects_list?: { collects_id?: string; collects_name?: string; total_number?: number }[] | null
+  status_code?: number
+  total_number?: number
+  has_more?: boolean | number
+  cursor?: string | number
+}
+
+export function parseFolderPage(body: FolderPage) {
   if (body.status_code === 8) {
     throw new AstraError('DOUYIN_NOT_LOGGED_IN', '登录态无效或已过期', {
       exitCode: 3,
       hint: '重新 `astra douyin login`',
     })
   }
-  return (body.collects_list ?? []).map((c) => ({
-    id: String(c.collects_id ?? ''),
-    name: c.collects_name ?? '',
-    count: c.total_number ?? null,
-  }))
+  const empty = body.total_number === 0 && body.collects_list === null && !body.has_more
+  if (body.status_code !== 0 || (!Array.isArray(body.collects_list) && !empty)
+    || (body.has_more && body.cursor == null)) {
+    throw new AstraError('DOUYIN_BAD_RESPONSE', '收藏夹列表响应异常', { exitCode: 5 })
+  }
+  return {
+    total: body.total_number ?? null,
+    nextCursor: body.has_more ? String(body.cursor) : null,
+    folders: (body.collects_list ?? []).map((c) => ({
+      id: String(c.collects_id ?? ''),
+      name: c.collects_name ?? '',
+      count: c.total_number ?? null,
+    })),
+  }
+}
+
+export async function fetchCollects(options: ApiOptions = {}, cursor = '0') {
+  const body = await signedGet('/aweme/v1/web/collects/list/', [
+    ['count', '20'],
+    ['cursor', cursor],
+  ], options)
+  return parseFolderPage(body as FolderPage)
 }
 
 export interface WhoAmI {

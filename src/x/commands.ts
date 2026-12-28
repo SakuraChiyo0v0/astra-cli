@@ -220,6 +220,7 @@ const user: Command = {
   maxArgs: 1,
   async run({ positionals }) {
     const handle = positionals[0]!.replace(/^@/, '')
+    assertNotPaused()
     const raw = twitter(['user', handle, '--json'], credOrThrow()) as Record<string, unknown> | null
     if (!raw) throw new AstraError('X_NOT_FOUND', `查不到账号 ${handle}`, { exitCode: 4 })
     const data = {

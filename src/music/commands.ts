@@ -12,7 +12,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Command } from '../core/command.ts'
 import { isQuality, type Quality } from './audio.ts'
-import { decide, scoreTrack, type Candidate } from './match.ts'
+import { originalDecision } from './original.ts'
+import { scoreTrack, type Candidate } from './match.ts'
 import { artistTopTracks, albumInfo, playlistTracks, searchCollection, searchSongs, songDetail, songDetails, type Track } from './netease.ts'
 import { resolveTarget } from './target.ts'
 import { downloadTrack } from './download.ts'
@@ -32,9 +33,8 @@ import { pruneLanguageGenres, tagFromDiscogs, tagFromMusicBrainz, tagTracks } fr
 import { jobItemsFor, MUSIC_DOMAIN, qualitySummary } from './jobs.ts'
 import { applyCloudDelete, audioMimeOf, buildPayloadContainer, downloadCloudRaw, filterCloudSongs, humanBytes, listCloud, parsePayloadContainer, prepareCloudDelete, uploadCloudSong } from './cloud.ts'
 import { cancelJob, createJob, getJob, listJobs, resumeJob, runWorker, spawnWorker, statusLabel } from '../core/jobs.ts'
-import { addSource, listSources, loadEnabledSources, orphanScripts, removeSource, setSourceEnabled } from './lx/store.ts'
-import { musicInfoOf } from './resolve.ts'
-import { probeUrl } from './audio.ts'
+import { addSource, listSources, orphanScripts, removeSource, setSourceEnabled } from './lx/store.ts'
+import { health } from './source-health.ts'
 import { accountStatus, beginLogin, logout as logoutSession, pollLogin, waitLogin } from './login.ts'
 import { loadSession, myPlaylists } from './auth.ts'
 import { likedIds, likedStatus, recommendDaily, requireSession, weapiPost } from './account-api.ts'
@@ -163,7 +163,7 @@ const get: Command = {
       track = await songDetail(target.id, signal)
     } else {
       const { tracks } = await searchSongs(target.keyword, 30, 0, signal)
-      const decision = decide(target.keyword, tracks, intOf(values.limit, 5, 1, 20, 'limit'))
+      const decision = await originalDecision(target.keyword, tracks, intOf(values.limit, 5, 1, 20, 'limit'), signal)
       if (!decision.pick) {
         if (decision.candidates.length === 0) {
           throw new AstraError('NOT_FOUND', `网易云搜不到「${target.keyword}」`, { exitCode: 4, hint: '换个写法再搜，比如只写歌名，或歌名加歌手' })
@@ -682,37 +682,23 @@ const sourceToggle = (enabled: boolean): Command => ({
 
 const sourceTest: Command = {
   name: 'music source test',
-  summary: '用一首歌测试每个音源能不能出直链、实际音质是多少',
-  usage: 'astra music source test [ref] [--quality flac]',
-  options: { quality: { type: 'string', short: 'q', description: '请求音质', valueName: 'q' } },
+  summary: '逐平台检查洛雪同曲匹配和音频，--full 临时下载解码，不入库',
+  usage: 'astra music source test [ref] [--quality flac] [--platform wy|kw|tx|kg|mg|qsvip] [--full] [--auto] [--source id]',
+  options: {
+    quality:{type:'string',short:'q',description:'测试指定档位'},
+    platform:{type:'string',description:'只检查一个平台，默认检查所有平台'},
+    source:{type:'string',description:'只测试已启用的指定音源'},
+    auto:{type:'boolean',description:'按启用顺序检查，各平台达标即停，失败自动换源'},
+    full:{type:'boolean',description:'临时下载并核对实际时长、标签和解码结果'},
+  },
   maxArgs: 1,
   async run({ positionals, values, signal }) {
     const target = await resolveTarget(positionals[0] ?? 'wy:1472480890')
     if (target.kind !== 'song') throw invalidInput('需要一首歌的 ref')
     const track = await songDetail(target.id, signal)
     const quality = qualityOf(values.quality)
-    const { loaded, failed } = await loadEnabledSources()
-    const results: Record<string, unknown>[] = failed.map((f) => ({ source: f.id, ok: false, error: `加载失败：${f.error}` }))
-    for (const { record, source } of loaded) {
-      const started = Date.now()
-      try {
-        const url = await source.musicUrl('wy', quality, musicInfoOf(track), 30_000)
-        const probe = await probeUrl(url, track.durationMs, signal)
-        results.push({
-          source: record.id,
-          ok: probe.problem === null,
-          format: probe.format,
-          quality: probe.quality,
-          bitrateKbps: probe.bps ? Math.round(probe.bps / 1000) : null,
-          bytes: probe.bytes,
-          ms: Date.now() - started,
-          ...(probe.problem ? { error: probe.problem } : {}),
-        })
-      } catch (err) {
-        results.push({ source: record.id, ok: false, error: (err as Error).message.slice(0, 200), ms: Date.now() - started })
-      }
-    }
-    return { data: { track: trackView(track), requested: quality, results } }
+    const report=await health(track,quality,String(values.platform??''),values.full===true,signal,values.auto===true,String(values.source??''))
+    return {data:{track:trackView(track),requested:quality,...report}}
   },
 }
 

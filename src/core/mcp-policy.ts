@@ -10,6 +10,7 @@ export function cliMode(grants: string[]) {
 export const catalog = new Set(
   `
 version db.ping lib.stats lib.find lib.where job jobs
+github.library github.discover github.monitor
 music.source.test music.search music.info music.have music.get music.charts music.comments music.lyric
 bili.search bili.info bili.popular bili.ranking bili.get bili.comments
 beatsaver.search beatsaver.info beatsaver.latest weather
@@ -54,6 +55,7 @@ export function permitted(pool: Command[], grants: string[]) {
   return pool.filter((c) => {
     if (c.hidden || c.name === 'mcp serve') return false
     const scope = scopeOf(c.name)
+    if (scope.startsWith('github.')) return (full || catalog.has(scope)) && grants.includes(scope)
     return (full || catalog.has(scope)) && grants.some((g) => matchScope(g, scope))
   })
 }
@@ -80,6 +82,7 @@ export function discover(pool: Command[], query = '', offset = 0, full = false) 
   }
 }
 export function validateArgs(c: Command, args: string[], full = false) {
+  if (c.name.startsWith('github ') && args.some(a => a.split('=')[0] === '--notify')) return false
   // In CLI mode parseCommandArgs is authoritative. Never let a global flag
   // cause the CLI to dispatch a different command than the checked route.
   if (full) return args.every(a => !a.includes('\0') && a !== '--help' && a !== '-h')

@@ -1,3 +1,4 @@
+import { guard } from '../core/db/retention.ts'
 /**
  * 单个分 P 的下载：取流 → 下视频 → 下音频 → ffmpeg 合并 → 核验。
  *
@@ -436,7 +437,11 @@ export function targetPathFor(
 }
 
 /** 同一画质有多种编码，优先 avc1（兼容性最好），其次 hevc，最后 av01。 */
-function pickCodec(streams: DashStream[]): DashStream | null {
+export function pickCodec(streams: DashStream[], requested: number): DashStream | null {
+  const ids = streams.map(s => s.id)
+  const available = ids.filter(id => id <= requested)
+  const selected = available.length ? Math.max(...available) : Math.min(...ids)
+  streams = streams.filter(s => s.id === selected)
   if (streams.length === 0) return null
   const rank = (s: DashStream): number => (s.codecs.startsWith('avc') ? 0 : s.codecs.startsWith('hev') || s.codecs.startsWith('hvc') ? 1 : 2)
   return [...streams].sort((a, b) => rank(a) - rank(b) || b.bandwidth - a.bandwidth)[0] ?? null
@@ -507,6 +512,7 @@ export async function downloadPage(
   const page = info.pages[pageIndex]
   if (!page) throw new AstraError('BILI_NO_PAGE', `这个视频没有第 ${pageIndex + 1} 个分 P`, { exitCode: 2 })
 
+  await guard([`bili:${info.bvid}_p${page.page}`])
   const play = await playInfo(info.bvid, page.cid, options.quality, signal)
   if (play.videos.length === 0 && play.durl.length === 0) {
     throw new AstraError('BILI_NO_STREAM', '没有拿到任何媒体流', { exitCode: 5, retryable: true })
@@ -515,7 +521,9 @@ export async function downloadPage(
     warnings.push('这个视频走的是整段流（非 DASH），画质选项有限')
   }
 
-  const actualQuality = play.quality
+  const videoStream = options.audioOnly || play.durl.length ? null : pickCodec(play.videos, options.quality)
+  const actualQuality = videoStream?.id ?? play.quality
+  if (actualQuality > options.quality && !options.audioOnly) warnings.push('请求画质不可用，已使用可用的最低画质')
   const downgraded = actualQuality < options.quality
 
   // 目标路径
@@ -590,7 +598,6 @@ export async function downloadPage(
       }
       await rename(tmpOut, target)
     } else {
-      const videoStream = pickCodec(play.videos)
       // 音频按码率挑最高
       const audioStream = [...play.audios].sort((a, b) => b.bandwidth - a.bandwidth)[0] ?? null
 

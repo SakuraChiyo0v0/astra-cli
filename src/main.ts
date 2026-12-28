@@ -547,6 +547,8 @@ async function main(): Promise<number> {
         }
         const principal = hit.principal
         setIdentity({ id: principal.id, kind: principal.kind, name: principal.name, source: bearer.source, tokenId: hit.tokenId,
+          readPublicGithub: principal.kind === 'service' && routed.command.name.startsWith('github ')
+            && (await allowedPatterns(auth, principal)).includes(scopeOf(routed.command.name)),
           // Sharing personal viewing history requires the exact query grant, never a wildcard.
           readBiliHistory: principal.kind === 'service' && ['bili history stats', 'bili history search'].includes(routed.command.name)
             && (await allowedPatterns(auth, principal)).includes(scopeOf(routed.command.name)),

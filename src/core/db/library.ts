@@ -7,9 +7,12 @@
  * - **移动靠内容指纹认领**：文件挪走后，用 `size + 前 1MB sha1` 匹配到原记录，改 rel_path 并留事件
  * - **不删记录**：扫不到就标 `missing`，人看清单再决定
  */
+import { retained, inRecycle } from './retention.ts'
+import { AstraError } from '../errors.ts'
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { verifyImage } from '../imagecheck.ts'
+import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { currentIdentity } from '../identity.ts'
 import type { Database } from './index.ts'
@@ -49,6 +52,7 @@ export async function fingerprint(file: string): Promise<string> {
 }
 
 export interface RootRow {
+  archived_at?: string | null
   id: string
   label: string
   abs_path: string
@@ -59,15 +63,15 @@ function newId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 }
 
-export async function listRoots(db: Database): Promise<RootRow[]> {
-  return db.conn.query<RootRow>('select id, label, abs_path, note from roots order by label')
+export async function listRoots(db: Database, includeArchived = false): Promise<RootRow[]> {
+  return db.conn.query<RootRow>(`select id, label, abs_path, note, archived_at from roots ${includeArchived ? '' : 'where archived_at is null'} order by label`)
 }
 
 export async function addRoot(db: Database, label: string, absPath: string, note?: string): Promise<RootRow> {
   const existing = await db.conn.query<RootRow>('select id, label, abs_path, note from roots where label = ?', [label])
   const abs = path.resolve(absPath)
   if (existing[0]) {
-    await db.conn.exec('update roots set abs_path = ?, note = ? where id = ?', [abs, note ?? null, existing[0].id])
+    await db.conn.exec('update roots set archived_at = null, abs_path = ?, note = ? where id = ?', [abs, note ?? null, existing[0].id])
     return { ...existing[0], abs_path: abs, note: note ?? null }
   }
   const row: RootRow = { id: newId('root'), label, abs_path: abs, note: note ?? null }
@@ -170,11 +174,12 @@ export interface FileInput {
 
 export async function upsertFile(db: Database, input: FileInput): Promise<string> {
   const now = new Date().toISOString()
-  const existing = await db.conn.query<{ id: string }>(
-    'select id from files where root_id = ? and rel_path = ?',
+  const existing = await db.conn.query<{ id: string; state: string }>(
+    'select id,state from files where root_id = ? and rel_path = ?',
     [input.rootId, input.relPath],
   )
   if (existing[0]) {
+    if (retained(existing[0].state)) throw new AstraError('ASSET_HELD','保留原位置，不覆盖历史')
     await db.conn.exec(
       'update files set asset_id = ?, size = ?, mtime = ?, hash = ?, sha256 = ?, state = ?, last_seen = ? where id = ?',
       [input.assetId, input.size ?? null, input.mtime ?? null, input.hash ?? null,
@@ -199,6 +204,7 @@ export async function recordDownload(
   file: Omit<FileInput, 'assetId'>,
   extra?: { sha256?: string | null },
 ): Promise<{ assetId: string; fileId: string }> {
+  if (file.size === 0) throw new AstraError('EMPTY_FILE', '空文件不能登记为已下载')
   return db.conn.tx(async (tx) => {
     const inner: Database = { ...db, conn: tx }
     const id = await upsertAsset(inner, asset)
@@ -208,7 +214,30 @@ export async function recordDownload(
   })
 }
 
+type IntegrityIssue = { root: string; relPath: string; reason: string }
+
+// 空文件无条件拦截。对新建、变更和显式核验的常规大小图片复用下载端的结构检查。
+// 按内容识别，兼容扩展名与实际格式不同的预览图。未知格式不据此判坏。
+async function integrityProblem(abs: string, size: number): Promise<string | undefined> {
+  if (size === 0) return '空文件'
+  if (size > 64 * 1024 * 1024 || !/\.(jpe?g|png|gif|webp|bin)$/i.test(abs)) return
+  try {
+    const bytes = await readFile(abs)
+    if (bytes.length !== size) return '读取期间大小变化'
+    const check = verifyImage(bytes)
+    if (!check.ok) return check.reason ?? '图片结构异常'
+    if (/^\s*<(?:!doctype html|html)/i.test(bytes.subarray(0, 128).toString())) return '图片内容为 HTML'
+  } catch (err) {
+    return '读取失败 ' + ((err as NodeJS.ErrnoException).code ?? 'IO')
+  }
+}
+
 export interface ScanResult {
+  integrityIssues: IntegrityIssue[]
+  integrityIssueCount: number
+  archivedRoots: string[]
+  excludedByExtension: Record<string, number>
+  unavailableRoots: string[]
   roots: number
   scanned: number
   moved: { assetId: string; from: string; to: string }[]
@@ -242,26 +271,32 @@ export interface WalkEntry {
 /** 这些目录里永远不会有资产：回收站和清单索引。 */
 const SKIP_DIRS = new Set(['#recycle', '#snapshot', '_索引'])
 
-async function walk(dir: string): Promise<WalkEntry[]> {
+// FFmpeg 需要保留输出扩展名。按下载器的完整后缀识别，正常的 *.tmp.mp3 仍可入库。
+// 在 stat 和指纹匹配之前跳过，避免转码完成时临时路径消失导致整库跳过。
+const TRANSCODE_OUTPUT = /\.out-\d+\.tmp\.(?:mp3|flac|m4a|mp4)$/i
+
+async function walk(dir: string, incomplete?: () => void): Promise<WalkEntry[]> {
   const out: WalkEntry[] = []
   let entries
   try {
     entries = await readdir(dir, { withFileTypes: true })
   } catch {
+    incomplete?.()
     return out
   }
   for (const entry of entries) {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue
-      out.push(...(await walk(full)))
+      out.push(...(await walk(full, incomplete)))
       continue
     }
-    if (!entry.isFile()) continue
+    if (!entry.isFile() || TRANSCODE_OUTPUT.test(entry.name)) continue
     try {
       const st = statSync(full)
       out.push({ abs: full, size: st.size, dev: String(st.dev), ino: String(st.ino), mtimeMs: Math.round(st.mtimeMs) })
     } catch {
+      incomplete?.()
       // 读不到就跳过
     }
   }
@@ -305,7 +340,10 @@ export async function scan(
   options: { roots?: string[]; concurrency?: number; adopt?: boolean } = {},
 ): Promise<ScanResult> {
   const started = Date.now()
-  const allRoots = await listRoots(db)
+  const knownRoots = await listRoots(db, true)
+  const allRoots = knownRoots.filter(r => !r.archived_at)
+  const archivedRoots = knownRoots.filter(r => r.archived_at && (!options.roots?.length || options.roots.includes(r.label))).map(r => r.label)
+  const excludedByExtension: Record<string, number> = {}
   const targets = options.roots && options.roots.length > 0
     ? allRoots.filter((r) => options.roots!.includes(r.label))
     : allRoots
@@ -316,18 +354,21 @@ export async function scan(
   const tombstones = await db.conn.query<{
     id: string; asset_id: string; rel_path: string; root_id: string; hash: string; state: string
     size: number | string | null
-  }>("select id, asset_id, rel_path, root_id, hash, state, size from files where state = 'missing' and hash is not null")
+  }>("select id, asset_id, rel_path, root_id, hash, state, size from files where state = 'missing' and hash is not null and root_id in (select id from roots where archived_at is null)")
   const tombByHash = new Map(tombstones.map((t) => [t.hash, t]))
   // 墓碑的 size 也要参与「按 size 剪枝」的豁免：否则跨 root 搬家的文件在
   // 目标 root 里 size 对不上任何记录，会被直接判成孤儿，根本走不到指纹那一步。
   const tombSizes = new Set(tombstones.map((t) => Number(t.size)).filter((n) => Number.isFinite(n)))
 
   const moved: ScanResult['moved'] = []
+  const unavailableRoots: string[] = []
   const missing: ScanResult['missing'] = []
   const orphans: { relPath: string; size: number }[] = []
   let scanned = 0
   let unchanged = 0
   let healed = 0
+  const integrityIssues: IntegrityIssue[] = []
+  let integrityIssueCount = 0
   let orphanCount = 0
   let adopted = 0
   const adoptedItems: { relPath: string; assetId: string }[] = []
@@ -355,6 +396,7 @@ export async function scan(
     const bySizeRows = new Map<number, typeof rows>()
     let unknownSize = 0
     for (const r of rows) {
+      if (retained(r.state)) continue
       if (r.hash) byHash.set(r.hash, r)
       if (r.dev && r.ino) byInode.set(`${r.dev}:${r.ino}`, r)
       if (r.size === null) unknownSize += 1
@@ -369,8 +411,15 @@ export async function scan(
     const canPruneBySize = unknownSize === 0
 
     const seen = new Set<string>()
-    const files = await walk(root.abs_path)
+    let incomplete = false
+    const files = await walk(root.abs_path, () => { incomplete = true })
+    // 根目录离线、子目录权限错误或 stat 失败时，不依据残缺清单推断移动和丢失。
+    if (incomplete) {
+      unavailableRoots.push(root.label)
+      continue
+    }
 
+    const onDisk = new Set(files.map(e => path.relative(root.abs_path,e.abs)))
     // 图片在音乐库里是附属（cover.jpg），在 pixiv 库里就是资产本身。
     // 空 root（第一次扫描）没有记录可参考，就看盘上文件的类型分布 ——
     // 否则「往空目录里搬进来一张图」会被当成 sidecar 直接跳过，跨 root 复活永远失败。
@@ -397,14 +446,34 @@ export async function scan(
       const rel = path.relative(root.abs_path, entry.abs)
       const size = entry.size
       const same = byPath.get(rel)
+      if (same && retained(same.state)) continue
+      if ((same || MEDIA_EXT.has(path.extname(base).toLowerCase())) &&
+          (!size || !same?.hash || same.size !== size || same.mtime_ms !== entry.mtimeMs)) {
+        const reason = await integrityProblem(entry.abs, size)
+        if (reason) {
+          if (same) seen.add(same.id)
+          integrityIssueCount++
+          if (integrityIssues.length < 50) integrityIssues.push({ root: root.label, relPath: rel, reason })
+          continue
+        }
+      }
       if (same) {
         matched.push({ entry, rel, size, row: same })
         seen.add(same.id)
         continue
       }
+      // 仅对未登记路径使用认领白名单，避免将附属文件当成移动目标。
+      const ext = path.extname(base).toLowerCase()
+      if (!MEDIA_EXT.has(ext)) {
+        const key = ext || '(none)'
+        excludedByExtension[key] = (excludedByExtension[key] ?? 0) + 1
+        continue
+      }
       // 路径变了但 inode 没变 → 同一文件系统内的 rename，零拷贝认回
       const byIno = byInode.get(`${entry.dev}:${entry.ino}`)
-      if (byIno && !seen.has(byIno.id)) {
+      // 删除后 inode 容易复用。只对原先在线且尺寸、修改时间未变的记录使用快路径。
+      if (byIno && byIno.state === 'present' && byIno.size === size && byIno.mtime_ms === entry.mtimeMs &&
+          !onDisk.has(byIno.rel_path) && !seen.has(byIno.id)) {
         seen.add(byIno.id)
         inodeMoves.push({ entry, rel, row: byIno })
         continue
@@ -426,18 +495,19 @@ export async function scan(
       }
     }
 
+    // 对账可能与人工修复或逻辑删除并行，原位置或状态变化后放弃旧快照。
     await mapLimit(matched, concurrency, async (item) => {
-      unchanged += 1
       const now = new Date().toISOString()
       const identity = [item.entry.dev, item.entry.ino, item.entry.mtimeMs]
       // 原来标了 missing、现在原路回来 —— 也要报，否则「丢了又回来」完全静默
-      const wasMissing = item.row.state === 'missing'
-      // size + mtime 都没变 → 内容不可能变，跳过读文件（抄 restic / Nextcloud 的判据）
+      const wasMissing = item.row.state !== 'present'
+      // 时间和大小相同只作为快速路径，不能证明内容完整。
       if (item.row.hash && item.row.size === item.size && item.row.mtime_ms === item.entry.mtimeMs) {
-        await db.conn.exec(
-          'update files set last_seen = ?, state = ?, dev = ?, ino = ?, mtime_ms = ? where id = ?',
-          [now, 'present', ...identity, item.row.id],
-        )
+        if (!await db.conn.exec(
+          'update files set last_seen = ?, state = ?, dev = ?, ino = ?, mtime_ms = ? where id = ? and root_id = ? and rel_path = ? and state = ? and asset_id = ?',
+          [now, 'present', ...identity, item.row.id, root.id, item.row.rel_path, item.row.state, item.row.asset_id],
+        )) return
+        unchanged += 1
         if (wasMissing) {
           await event(db, 'revived', item.row.asset_id, item.row.id, { rel_path: item.rel, root: root.label, via: 'path' })
           moved.push({ assetId: item.row.asset_id, from: item.rel, to: item.rel })
@@ -452,10 +522,11 @@ export async function scan(
         fp = null
       }
       if (fp) byHash.set(fp, item.row)
-      await db.conn.exec(
-        'update files set size = ?, hash = coalesce(?, hash), state = ?, last_seen = ?, dev = ?, ino = ?, mtime_ms = ? where id = ?',
-        [item.size, fp, 'present', now, ...identity, item.row.id],
-      )
+      if (!await db.conn.exec(
+        'update files set size = ?, hash = coalesce(?, hash), state = ?, last_seen = ?, dev = ?, ino = ?, mtime_ms = ? where id = ? and root_id = ? and rel_path = ? and state = ? and asset_id = ?',
+        [item.size, fp, 'present', now, ...identity, item.row.id, root.id, item.row.rel_path, item.row.state, item.row.asset_id],
+      )) return
+      unchanged += 1
       if (fp && !item.row.hash) healed += 1
       if (wasMissing) {
         await event(db, 'revived', item.row.asset_id, item.row.id, { rel_path: item.rel, root: root.label, via: 'path' })
@@ -466,11 +537,11 @@ export async function scan(
     // inode 命中：同盘 rename，直接改路径，一个字节都不用读
     for (const item of inodeMoves) {
       const from = item.row.rel_path
-      await db.conn.exec(
-        'update files set rel_path = ?, size = ?, state = ?, last_seen = ?, dev = ?, ino = ?, mtime_ms = ? where id = ?',
+      if (!await db.conn.exec(
+        'update files set rel_path = ?, size = ?, state = ?, last_seen = ?, dev = ?, ino = ?, mtime_ms = ? where id = ? and root_id = ? and rel_path = ? and state = ? and asset_id = ?',
         [item.rel, item.entry.size, 'present', new Date().toISOString(),
-          item.entry.dev, item.entry.ino, item.entry.mtimeMs, item.row.id],
-      )
+          item.entry.dev, item.entry.ino, item.entry.mtimeMs, item.row.id, root.id, item.row.rel_path, item.row.state, item.row.asset_id],
+      )) continue
       // 删除后重建经常复用同一个 inode，所以这里也要区分「移动」和「复活」
       const inodeKind = item.row.state === 'missing' ? 'revived' : 'moved'
       if (inodeKind === 'revived' || from !== item.rel) {
@@ -488,13 +559,13 @@ export async function scan(
         return
       }
       const hit = byHash.get(fp)
-      if (hit && !seen.has(hit.id)) {
+      if (hit && !onDisk.has(hit.rel_path) && !seen.has(hit.id)) {
         seen.add(hit.id)
         const from = hit.rel_path
-        await db.conn.exec(
-          'update files set rel_path = ?, size = ?, hash = ?, state = ?, last_seen = ?, dev = ?, ino = ?, mtime_ms = ? where id = ?',
-          [item.rel, item.size, fp, 'present', new Date().toISOString(), item.dev, item.ino, item.mtimeMs, hit.id],
-        )
+        if (!await db.conn.exec(
+          'update files set rel_path = ?, size = ?, hash = ?, state = ?, last_seen = ?, dev = ?, ino = ?, mtime_ms = ? where id = ? and root_id = ? and rel_path = ? and state = ? and asset_id = ?',
+          [item.rel, item.size, fp, 'present', new Date().toISOString(), item.dev, item.ino, item.mtimeMs, hit.id, root.id, hit.rel_path, hit.state, hit.asset_id],
+        )) return
         // 墓碑复活（之前扫不到、现在回来了）与移动都要记进 moved，否则调用方看不到
         const kind = hit.state === 'missing' ? 'revived' : 'moved'
         if (kind === 'revived' || from !== item.rel) {
@@ -506,31 +577,31 @@ export async function scan(
       // 刚入库的行还没有指纹（recordDownload 不读内容），
       // size 能唯一对上一条未认领的记录时，就按「移动」处理
       const bucket = bySizeRows.get(item.size) ?? []
-      const healable = bucket.filter((r) => !r.hash && !seen.has(r.id))
+      const healable = bucket.filter((r) => !r.hash && !r.asset_id.startsWith('comic-') && !onDisk.has(r.rel_path) && !seen.has(r.id))
       if (healable.length === 1) {
         const target = healable[0]!
         seen.add(target.id)
         const from = target.rel_path
-        await db.conn.exec(
-          'update files set rel_path = ?, size = ?, hash = ?, state = ?, last_seen = ?, dev = ?, ino = ?, mtime_ms = ? where id = ?',
-          [item.rel, item.size, fp, 'present', new Date().toISOString(), item.dev, item.ino, item.mtimeMs, target.id],
-        )
+        if (!await db.conn.exec(
+          'update files set rel_path = ?, size = ?, hash = ?, state = ?, last_seen = ?, dev = ?, ino = ?, mtime_ms = ? where id = ? and root_id = ? and rel_path = ? and state = ? and asset_id = ?',
+          [item.rel, item.size, fp, 'present', new Date().toISOString(), item.dev, item.ino, item.mtimeMs, target.id, root.id, target.rel_path, target.state, target.asset_id],
+        )) return
         await event(db, 'moved', target.asset_id, target.id, { from, to: item.rel, root: root.label, via: 'size-heal' })
         moved.push({ assetId: target.asset_id, from, to: item.rel })
         return
       }
       // 跨 root 复活：这个文件的指纹在别的 root 里是一条 missing 记录
       const tomb = tombByHash.get(fp)
-      if (tomb && !seen.has(tomb.id)) {
+      if (tomb && !seen.has(tomb.id) && !(tomb.root_id === root.id && onDisk.has(tomb.rel_path))) {
         seen.add(tomb.id)
         tombByHash.delete(fp)
         const fromRoot = allRoots.find((r) => r.id === tomb.root_id)?.label ?? '?'
-        await db.conn.exec(
+        if (!await db.conn.exec(
           `update files set rel_path = ?, root_id = ?, size = ?, hash = ?, state = 'present', last_seen = ?,
-                            dev = ?, ino = ?, mtime_ms = ? where id = ?`,
+                            dev = ?, ino = ?, mtime_ms = ? where id = ? and root_id = ? and rel_path = ? and state = ? and asset_id = ?`,
           [item.rel, root.id, item.size, fp, new Date().toISOString(),
-            item.dev, item.ino, item.mtimeMs, tomb.id],
-        )
+            item.dev, item.ino, item.mtimeMs, tomb.id, tomb.root_id, tomb.rel_path, tomb.state, tomb.asset_id],
+        )) return
         await event(db, 'revived', tomb.asset_id, tomb.id, {
           from: tomb.rel_path, to: item.rel, fromRoot, toRoot: root.label, via: 'fingerprint',
         })
@@ -557,8 +628,24 @@ export async function scan(
     // 它们仍然会被重新检查——文件一旦回来就走上面的 revived 分支。
     for (const r of rows) {
       if (seen.has(r.id)) continue
-      if (r.state === 'missing') continue
-      await db.conn.exec("update files set state = 'missing' where id = ?", [r.id])
+      if (retained(r.state) || r.state === 'restore_pending') continue
+      // 漫画可按整个章节目录登记。过滤掉的条目和并发写入也不能只凭 walk 缺席判丢。
+      try {
+        const st = statSync(path.join(root.abs_path,r.rel_path))
+        if (st.isDirectory() && r.asset_id.startsWith('comic-')) {
+          await db.conn.exec('update files set last_seen = ? where id = ?', [new Date().toISOString(),r.id])
+        }
+        continue
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      }
+      if (inRecycle(root.abs_path,r)) {
+        if (await db.conn.exec("update files set state='trashed' where id=? and state=? and state in ('present','missing') and root_id=? and rel_path=? and asset_id=?",[r.id,r.state,root.id,r.rel_path,r.asset_id])) {
+          await event(db,'trashed',r.asset_id,r.id,{via:'recycle-identity',root:root.label,rel_path:r.rel_path})
+        }
+        continue
+      }
+      if (r.state !== 'present' || !await db.conn.exec("update files set state='missing' where id=? and state='present' and root_id=? and rel_path=? and asset_id=?", [r.id,root.id,r.rel_path,r.asset_id])) continue
       missing.push({ fileId: r.id, relPath: r.rel_path })
       await event(db, 'missing', r.asset_id, r.id, { rel_path: r.rel_path, root: root.label })
     }
@@ -566,6 +653,10 @@ export async function scan(
 
   const result: ScanResult = {
     roots: targets.length,
+    integrityIssueCount, integrityIssues,
+    archivedRoots,
+    excludedByExtension,
+    unavailableRoots,
     scanned,
     moved,
     missing,
@@ -579,7 +670,7 @@ export async function scan(
   }
   // 一次扫描只留一条汇总事件，避免孤儿文件把 events 表刷爆
   await event(db, 'scan', null, null, {
-    roots: result.roots, scanned, unchanged, healed,
+    roots: result.roots, integrityIssueCount, archivedRoots, excludedByExtension, unavailableRoots, scanned, unchanged, healed,
     moved: moved.length, missing: missing.length, orphans: orphanCount, adopted,
   })
   return result
@@ -623,7 +714,8 @@ const MEDIA_EXT = new Set([
   '.mp4', '.mkv', '.flv', '.webm', '.mov',
   '.mp3', '.flac', '.m4a',
   '.jpg', '.jpeg', '.png', '.webp', '.gif',
-, '.epub'])
+  '.epub',
+])
 
 export interface AdoptOne {
   relPath: string
@@ -768,7 +860,7 @@ export async function adopt(
       // 只认领媒体文件；sidecar（nfo/jpg/ass/lrc）跳过
       // .gif 也是资产：官方活动图里大量动图，漏掉会每次扫描都被当孤儿
       // .epub：小说域落的电子书；老的、不是 astra 下的书也该能收编
-      if (!['.mp4', '.mkv', '.flv', '.webm', '.mov', '.mp3', '.flac', '.m4a', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.epub'].includes(ext)) continue
+      if (!MEDIA_EXT.has(ext)) continue
       if (options.kinds && options.kinds.length > 0) {
         const isVideo = ['.mp4', '.mkv', '.flv', '.webm', '.mov'].includes(ext)
         const isAudio = ['.mp3', '.flac', '.m4a'].includes(ext)
@@ -785,6 +877,10 @@ export async function adopt(
         continue
       }
 
+      if (await integrityProblem(abs, entry.size)) {
+        result.skipped++
+        continue
+      }
       const one = await adoptEntry(db, root, entry, result.dryRun)
       if (!one) continue
       known.add(one.relPath)
@@ -799,6 +895,8 @@ export async function adopt(
 }
 
 export interface VerifyResult {
+  integrityIssues: IntegrityIssue[]
+  skippedDirectories: number
   checked: number
   matched: number
   mismatched: { relPath: string; absPath: string; expected: string; actual: string }[]
@@ -835,7 +933,7 @@ export async function verify(
     ? allRoots.filter((r) => options.roots!.includes(r.label))
     : allRoots
 
-  const result: VerifyResult = { checked: 0, matched: 0, mismatched: [], filled: 0, skippedLarge: 0, durationMs: 0 }
+  const result: VerifyResult = { integrityIssues: [], skippedDirectories: 0, checked: 0, matched: 0, mismatched: [], filled: 0, skippedLarge: 0, durationMs: 0 }
 
   for (const root of targets) {
     const rows = await db.conn.query<{ id: string; rel_path: string; size: number | null; sha256: string | null }>(
@@ -845,13 +943,35 @@ export async function verify(
     const sample = options.sample && options.sample > 0 ? rows.slice(0, options.sample) : rows
     for (const row of sample) {
       const abs = path.join(root.abs_path, row.rel_path)
-      if (!existsSync(abs)) continue
-      const size = statSync(abs).size
+      const issue = (reason: string) => result.integrityIssues.push({ root: root.label, relPath: row.rel_path, reason })
+      let st
+      try {
+        st = statSync(abs)
+      } catch (err) {
+        issue('无法访问 ' + ((err as NodeJS.ErrnoException).code ?? 'IO'))
+        continue
+      }
+      if (st.isDirectory()) { result.skippedDirectories++; continue }
+      if (!st.isFile()) { issue('非常规文件'); continue }
+      const size = st.size
       if (size > maxBytes) {
         result.skippedLarge += 1
         continue
       }
-      const actual = await fileSha256(abs)
+      const reason = await integrityProblem(abs, size)
+      if (reason) { issue(reason); continue }
+      let actual: string
+      try {
+        actual = await fileSha256(abs)
+        const after = statSync(abs)
+        if (after.size !== size || after.mtimeMs !== st.mtimeMs || after.ino !== st.ino) {
+          issue('校验期间文件变化')
+          continue
+        }
+      } catch (err) {
+        issue('校验读取失败 ' + ((err as NodeJS.ErrnoException).code ?? 'IO'))
+        continue
+      }
       result.checked += 1
       if (!row.sha256) {
         await db.conn.exec('update files set sha256 = ? where id = ?', [actual, row.id])
@@ -868,7 +988,7 @@ export async function verify(
 
   result.durationMs = Date.now() - started
   await event(db, 'verify', null, null, {
-    checked: result.checked, matched: result.matched,
+    integrityIssueCount: result.integrityIssues.length, checked: result.checked, matched: result.matched,
     mismatched: result.mismatched.length, filled: result.filled,
   })
   return result
@@ -949,12 +1069,18 @@ export async function findAssets(db: Database, keyword: string, limit = 20): Pro
            where f.asset_id = a.id
              and (f.rel_path like ? or r.label like ? or r.abs_path like ?)
         ))${scope.sql}
+        and not (exists (select 1 from files h where h.asset_id=a.id and h.state in ('deleted','trashed','superseded','temporary'))
+             and not exists (select 1 from files p where p.asset_id=a.id and p.state='present'))
      order by a.title limit ?`,
     [like, like, like, like, like, like, like, ...scope.params, limit],
   )
 }
 
 export interface FileRow {
+  availability?: 'offline' | 'archived'
+  root_archived_at?: string | null
+  root_unavailable?: boolean
+  linked_from?: string
   id: string
   rel_path: string
   abs_path: string
@@ -972,28 +1098,74 @@ export async function whereAsset(
 ): Promise<FileRow[]> {
   const scope = assetScope('a')
   const rows = await db.conn.query<Omit<FileRow, 'abs_path'>>(
-    `select f.id, f.rel_path, f.size, f.state, f.last_seen, r.label as root_label, r.abs_path as root_path
+    `select f.id, f.rel_path, f.size, f.state, f.last_seen, r.label as root_label, r.abs_path as root_path, r.archived_at as root_archived_at
      from files f join roots r on r.id = f.root_id join assets a on a.id = f.asset_id
      where f.asset_id = ?${scope.sql} order by f.state, f.rel_path`,
     [id, ...scope.params],
   )
   const withAbs = rows.map((r) => ({ ...r, abs_path: path.join(r.root_path, r.rel_path) }))
-  if (options.repair !== true) return withAbs
 
-  // 读时自愈（抄 Jellyfin 的「局部扫描」思路）：查到的那一刻就核对磁盘，
-  // 存在就顺手把 state 修回 present，不存在就立刻标 missing ——
-  // 不等到下一次巡检，查询结果永远不说谎。
+
+  // 容器可能只挂载部分根目录。离线时仅返回数据库状态。
   for (const row of withAbs) {
-    const exists = existsSync(row.abs_path)
+    if (row.root_archived_at) {
+      row.availability = 'archived'
+      continue
+    }
+    if (!existsSync(row.root_path)) {
+      row.availability = 'offline'
+      row.root_unavailable = true
+      continue
+    }
+    if (!options.repair || retained(row.state) || row.state === 'restore_pending') continue
+    let exists = true
+    try {
+      const st = statSync(row.abs_path)
+      if (st.isFile() && st.size === 0) continue
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      exists = false
+    }
     if (exists && row.state !== 'present') {
-      await db.conn.exec("update files set state = 'present', last_seen = ? where id = ?",
-        [new Date().toISOString(), row.id])
+      if (!await db.conn.exec("update files set state = 'present', last_seen = ? where id = ? and state='missing'",
+        [new Date().toISOString(), row.id])) continue
       row.state = 'present'
       await event(db, 'revived', id, row.id, { rel_path: row.rel_path, via: 'read-repair' })
     } else if (!exists && row.state !== 'missing') {
-      await db.conn.exec("update files set state = 'missing' where id = ?", [row.id])
+      if (!await db.conn.exec("update files set state = 'missing' where id = ? and state='present'", [row.id])) continue
       row.state = 'missing'
       await event(db, 'missing', id, row.id, { rel_path: row.rel_path, via: 'read-repair' })
+    }
+  }
+  // 只在原位置缺失时解析人工确认的单跳引用。读时自愈只处理资产自己的记录。
+  const unresolved = (f: FileRow) => f.state === 'missing' || f.state === 'linked'
+  if (!withAbs.some(unresolved)) return withAbs
+  type Link = { targetFile: string; targetAsset: string; hash: string; sha256: string }
+  const links = await db.conn.query<{ file_id: string; detail: string | Link }>(
+    "select file_id, detail from events where asset_id=? and kind='content_link' order by at desc", [id],
+  )
+  const seen = new Set<string>()
+  for (const e of links) {
+    if (seen.has(e.file_id) || !withAbs.some(f => f.id === e.file_id && unresolved(f))) continue
+    seen.add(e.file_id)
+    const link: Link = typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail
+    const [target] = await db.conn.query<Omit<FileRow, 'abs_path'>>(
+      `select f.id, f.rel_path, f.size, f.state, f.last_seen, r.label as root_label, r.abs_path as root_path
+       from files f join roots r on r.id=f.root_id join assets a on a.id=f.asset_id
+       join files oldf on oldf.id=? and oldf.hash=f.hash and oldf.state in ('missing','linked')
+       join assets olda on olda.id=oldf.asset_id and olda.owner=a.owner and olda.visibility=a.visibility
+       where r.archived_at is null and olda.id=? and f.id=? and a.id=? and f.hash=? and f.state='present'${scope.sql}`,
+      [e.file_id, id, link.targetFile, link.targetAsset, link.hash, ...scope.params],
+    )
+    if (!target || withAbs.some(f => f.id === target.id)) continue
+    const abs_path = path.join(target.root_path, target.rel_path)
+    if (!existsSync(target.root_path)) {
+      withAbs.unshift({ ...target, abs_path, linked_from: e.file_id, root_unavailable: true, availability: 'offline' as const })
+      continue
+    }
+    if (!existsSync(abs_path) || !statSync(abs_path).isFile()) continue
+    if (await fileSha256(abs_path) === link.sha256) {
+      withAbs.unshift({ ...target, abs_path, linked_from: e.file_id })
     }
   }
   return withAbs
@@ -1014,6 +1186,12 @@ export interface Stats {
   files: number
   present: number
   missing: number
+  linked: number
+  deleted: number
+  trashed: number
+  superseded: number
+  temporary: number
+  restorePending: number
   totalBytes: number
   byPlatform: Record<string, number>
 }
@@ -1039,6 +1217,12 @@ export async function stats(db: Database): Promise<Stats> {
     files: await n(`select count(*) as n from ${fileFrom}${where}`),
     present: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'present'`),
     missing: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'missing'`),
+    linked: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'linked'`),
+    deleted: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'deleted'`),
+    trashed: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'trashed'`),
+    superseded: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'superseded'`),
+    temporary: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'temporary'`),
+    restorePending: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'restore_pending'`),
     totalBytes: await n(`select coalesce(sum(f.size), 0) as n from ${fileFrom}${where}`),
     byPlatform: Object.fromEntries(platformRows.map((r) => [r.platform, Number(r.n)])),
   }

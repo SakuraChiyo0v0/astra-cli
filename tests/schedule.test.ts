@@ -3,7 +3,22 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseInterval, splitCommand } from '../src/core/schedule.ts'
+import { addSchedule, listSchedules, parseInterval, splitCommand } from '../src/core/schedule.ts'
+import { closeState, run } from '../src/core/state.ts'
+
+test('停用计划插入时即为禁用，不经过可执行状态', async t => {
+  const previous = process.env.ASTRA_DB_URL
+  process.env.ASTRA_DB_URL = 'sqlite::memory:'
+  t.after(async () => {
+    await closeState()
+    if (previous === undefined) delete process.env.ASTRA_DB_URL
+    else process.env.ASTRA_DB_URL = previous
+  })
+  await run("create trigger forbid_enabled before insert on schedules when NEW.enabled <> 0 begin select raise(abort, 'enabled'); end")
+  const row = await addSchedule({ name: 'github-watch', command: 'github watch run --notify', interval: '6h', disabled: true })
+  assert.equal(row.enabled, false)
+  assert.equal((await listSchedules())[0]?.lastRunAt, null)
+})
 
 test('间隔：纯数字按分钟', () => {
   assert.equal(parseInterval('30'), 30)

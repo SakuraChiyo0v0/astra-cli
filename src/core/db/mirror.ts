@@ -12,7 +12,7 @@
 import { existsSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { openDatabase } from './index.ts'
-import { listRoots, recordDownload } from './library.ts'
+import { fileSha256, listRoots, recordDownload } from './library.ts'
 
 export interface MirrorTrack {
   platform: string
@@ -108,7 +108,8 @@ export async function mirrorTrack(entry: MirrorTrack): Promise<boolean> {
           durationMs: entry.durationMs,
         },
         { rootId: spot.rootId, relPath: spot.rel, size },
-        { sha256: entry.audioSha256 ?? null },
+        // tracks.audio_sha256 只包含音频帧，文件摘要必须覆盖标签和封面。
+        { sha256: entry.audioSha256 && existsSync(entry.path) ? await fileSha256(entry.path) : null },
       )
       return true
     } finally {

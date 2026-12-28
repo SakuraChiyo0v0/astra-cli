@@ -73,7 +73,7 @@ function plusMinutes(iso: string, minutes: number): string {
   return new Date(Date.parse(iso) + minutes * 60_000).toISOString()
 }
 
-export async function addSchedule(input: { name: string; command: string; interval: string; runNow?: boolean }): Promise<Schedule> {
+export async function addSchedule(input: { name: string; command: string; interval: string; runNow?: boolean; disabled?: boolean }): Promise<Schedule> {
   const name = input.name.trim()
   if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) {
     throw invalidInput(`任务名不合法：${name}`, '小写字母/数字/下划线/短横线，最长 48 位')
@@ -89,8 +89,8 @@ export async function addSchedule(input: { name: string; command: string; interv
   const now = nowIso()
   await run(
     `insert into schedules (name, command, interval_min, enabled, owner, next_run_at, created_at)
-     values (?, ?, ?, 1, ?, ?, ?)`,
-    [name, command, intervalMin, currentIdentity().name, now, now],
+     values (?, ?, ?, ?, ?, ?, ?)`,
+    [name, command, intervalMin, input.disabled ? 0 : 1, currentIdentity().name, now, now],
   )
   recordAudit({ action: 'schedule.add', summary: `${name}：每 ${intervalMin} 分钟跑 ${command}`, ok: true })
   const row = await one<Record<string, unknown>>('select * from schedules where name = ?', [name])

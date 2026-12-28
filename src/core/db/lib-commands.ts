@@ -4,6 +4,10 @@
  * 和 `db …` 的分工：`db` 是数据库本身的运维（迁移/备份/导出），`lib` 是**内容**的操作
  * （根目录、对账、查询）。
  */
+import { bounded, deepCheck } from './deep-check.ts'
+import { existsSync } from 'node:fs'
+import { currentIdentity } from '../identity.ts'
+import { holds } from './retention.ts'
 import path from 'node:path'
 import { AstraError, invalidInput } from '../errors.ts'
 import type { Command } from '../command.ts'
@@ -34,6 +38,61 @@ async function open(): Promise<Awaited<ReturnType<typeof openDatabase>>> {
 
 export const libCommands: Command[] = [
   {
+    name: 'lib deep-check',
+    summary: '空闲时分批体检，视频只做轻量检查，按文件身份缓存结果',
+    usage: 'astra lib deep-check [--status] [--limit 96] [--minutes 14]',
+    options: {
+      status: { type: 'boolean', description: '仅查看进度和待复核记录 ID' },
+      limit: { type: 'string', description: '单批最多条数，1 到 512' },
+      minutes: { type: 'string', description: '单批启动新文件的时间预算，1 到 60 分钟' },
+    },
+    async run({ values }) {
+      if (currentIdentity().kind !== 'owner') throw new AstraError('FORBIDDEN', '仅所有者可运行深度体检')
+      const limit = bounded(values.limit, 96, 512)
+      const minutes = bounded(values.minutes, 14, 60)
+      const db = await open()
+      try { return { data: await deepCheck(db, limit, minutes, values.status === true) } }
+      finally { await db.conn.close() }
+    },
+  },
+  {
+    name: 'lib policy',
+    summary: '核对下载保护，或按资产 ID 明确允许恢复、确认删除。只改记录，不操作文件',
+    usage: 'astra lib policy <资产id> [check|allow|deleted]',
+    minArgs: 1,
+    maxArgs: 2,
+    async run({ positionals }) {
+      const [id, action='check'] = positionals
+      if (!id || !['check','allow','deleted'].includes(action)) throw invalidInput('使用 check、allow 或 deleted')
+      const actor = currentIdentity()
+      if (actor.kind !== 'owner' || actor.source !== 'file') throw new AstraError('FORBIDDEN','仅本机所有者可用')
+      const db = await open()
+      try {
+        const changed = await db.conn.tx(async conn => {
+          if (action === 'check') return 0
+          const rows = await conn.query<{ id:string; state:string; abs_path:string; rel_path:string }>(
+            `select f.id,f.state,r.abs_path,f.rel_path from files f join roots r on r.id=f.root_id
+             join assets a on a.id=f.asset_id where a.owner='owner' and a.id=?`,[id])
+          const next = action === 'allow' ? 'restore_pending' : 'deleted'
+          if (!rows.length || rows.some(r => !['trashed','missing','deleted','superseded','restore_pending'].includes(r.state)
+              || !existsSync(r.abs_path) || existsSync(path.join(r.abs_path,r.rel_path)))) {
+            throw invalidInput('只允许处理已核对、目录在线且原件缺席的记录')
+          }
+          for (const r of rows) {
+            if (await conn.exec('update files set state=? where id=? and state=?',[next,r.id,r.state]) !== 1) {
+              throw new AstraError('CONFLICT','记录已变化，请重新核对')
+            }
+            await conn.exec('insert into events(at,kind,asset_id,file_id,detail) values(?,?,?,?,?)',
+              [new Date().toISOString(),next,id,r.id,JSON.stringify({via:'owner-policy',previous:r.state})])
+          }
+          return rows.length
+        })
+        const reason = (await holds([id],db)).get(id)
+        return { data: { id, changed, blocked: Boolean(reason), reason: reason ?? null } }
+      } finally { await db.conn.close() }
+    },
+  },
+  {
     name: 'lib root',
     summary: '管理存储根：add / list / rm / auto（按配置自动注册）',
     usage: 'astra lib root <add|list|rm|auto> [标签] [绝对路径] [--note <说明>]',
@@ -50,7 +109,7 @@ export const libCommands: Command[] = [
       const db = await open()
       try {
         if (action === 'list') {
-          return { data: { roots: await listRoots(db), url: redact(db.url) } }
+          return { data: { roots: await listRoots(db, true), url: redact(db.url) } }
         }
         if (action === 'auto') {
           // 按 astra 自己的配置注册存储根：music / bili / pixiv / jm / comic
@@ -67,11 +126,15 @@ export const libCommands: Command[] = [
           } catch {
             // 这个配置项不存在时忽略
           }
-          const existing = await listRoots(db)
+          const existing = await listRoots(db, true)
           const added: string[] = []
           const skipped: string[] = []
           for (const w of wanted) {
             if (!w.path || w.path.trim() === '') continue
+            if (existing.some(r => r.label === w.label && r.archived_at)) {
+              skipped.push(w.label + '（已归档）')
+              continue
+            }
             const target = path.resolve(w.path)
             // 已有 root 覆盖这个路径（同路径或是它的上级）就跳过，避免两个 root 圈同一片文件
             const covered = existing.some((r) => target === r.abs_path || target.startsWith(r.abs_path + path.sep))
@@ -82,7 +145,7 @@ export const libCommands: Command[] = [
             await addRoot(db, w.label, target, w.note)
             added.push(`${w.label} → ${target}`)
           }
-          return { data: { added, skipped, roots: await listRoots(db) } }
+          return { data: { added, skipped, roots: await listRoots(db, true) } }
         }
         if (action === 'add') {
           if (!label || !absPath) throw invalidInput('缺少参数', '用法：astra lib root add <标签> <绝对路径>')
@@ -117,7 +180,7 @@ export const libCommands: Command[] = [
     },
     notes: [
       '身份三层：rel_path → dev:ino → 内容指纹；都命中不了才认领/报孤儿',
-      '扫不到的标 missing（不删记录），只报「刚刚丢失」，不会每轮复读',
+      '按原路径和文件身份核对回收站，证据不足时保留 missing，不自动补下载',
       '--adopt 适合放进 cron：外部工具写进来的新文件会被自动收编',
     ],
     async run({ values }) {
@@ -127,12 +190,15 @@ export const libCommands: Command[] = [
         const result = await scan(db, { roots, adopt: values.adopt === true })
         if (values.notify === true) {
           const parts: string[] = []
+          if (result.integrityIssueCount) parts.push('完整性异常 ' + result.integrityIssueCount)
           if (result.moved.length) parts.push(`移动 ${result.moved.length}`)
           if (result.missing.length) parts.push(`丢失 ${result.missing.length}`)
           if (result.adopted) parts.push(`新收编 ${result.adopted}`)
           if (parts.length > 0) await notify(`【资产库】${parts.join(' / ')}（扫描 ${result.scanned} 个文件）`)
         }
-        return { data: { ...result, url: redact(db.url) } }
+        return { data: { ...result, url: redact(db.url) },
+          warnings: [...result.unavailableRoots.map(label => '目录不可用或读取不完整，跳过本次对账：' + label),
+            ...(result.integrityIssueCount ? ['完整性异常 ' + result.integrityIssueCount + ' 项，已跳过，详见 integrityIssues'] : [])] }
       } finally {
         await db.conn.close()
       }
@@ -202,7 +268,7 @@ export const libCommands: Command[] = [
     summary: '查某个资产在哪些位置（查的时候顺手核对磁盘）',
     usage: 'astra lib where <资产id>',
     notes: [
-      '读时自愈：查到的那一刻会 lstat 每个位置，存在就修回 present，不存在就立刻标 missing',
+      '未挂载目录返回离线提示。已删除、在回收站或已关联的历史路径不会自动改回 present',
       '文件被挪走了这里只会标 missing —— 找新位置要靠 lib scan（它用 inode / 指纹认回）',
     ],
     minArgs: 1,
@@ -305,7 +371,7 @@ export const libCommands: Command[] = [
   },
   {
     name: 'lib stats',
-    summary: '资产库概览：数量、丢失数、总大小、按平台分布',
+    summary: '资产库概览：在库、缺失、已关联、回收站、逻辑删除与待恢复',
     usage: 'astra lib stats',
     async run() {
       const db = await open()

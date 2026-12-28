@@ -522,10 +522,14 @@
     },
     {
       "command": "music source test",
-      "summary": "用一首歌测试每个音源能不能出直链、实际音质是多少",
-      "usage": "astra music source test [ref] [--quality flac]",
+      "summary": "逐平台检查洛雪同曲匹配和音频，--full 临时下载解码，不入库",
+      "usage": "astra music source test [ref] [--quality flac] [--platform wy|kw|tx|kg|mg|qsvip] [--full] [--auto] [--source id]",
       "options": {
-        "--quality <q>": "请求音质"
+        "--quality <value>": "测试指定档位",
+        "--platform <value>": "只检查一个平台，默认检查所有平台",
+        "--source <value>": "只测试已启用的指定音源",
+        "--auto": "按启用顺序检查，各平台达标即停，失败自动换源",
+        "--full": "临时下载并核对实际时长、标签和解码结果"
       }
     },
     {
@@ -2091,6 +2095,12 @@
       }
     },
     {
+      "command": "db snapshot",
+      "summary": "NAS 资产库压缩快照，保留最近七个成功日和十二个月度版本",
+      "usage": "astra db snapshot",
+      "options": {}
+    },
+    {
       "command": "db ping",
       "summary": "检查数据库连通性",
       "usage": "astra db ping",
@@ -2274,6 +2284,22 @@
       ]
     },
     {
+      "command": "lib deep-check",
+      "summary": "空闲时分批体检，视频只做轻量检查，按文件身份缓存结果",
+      "usage": "astra lib deep-check [--status] [--limit 96] [--minutes 14]",
+      "options": {
+        "--status": "仅查看进度和待复核记录 ID",
+        "--limit <value>": "单批最多条数，1 到 512",
+        "--minutes <value>": "单批启动新文件的时间预算，1 到 60 分钟"
+      }
+    },
+    {
+      "command": "lib policy",
+      "summary": "核对下载保护，或按资产 ID 明确允许恢复、确认删除。只改记录，不操作文件",
+      "usage": "astra lib policy <资产id> [check|allow|deleted]",
+      "options": {}
+    },
+    {
       "command": "lib root",
       "summary": "管理存储根：add / list / rm / auto（按配置自动注册）",
       "usage": "astra lib root <add|list|rm|auto> [标签] [绝对路径] [--note <说明>]",
@@ -2296,7 +2322,7 @@
       },
       "notes": [
         "身份三层：rel_path → dev:ino → 内容指纹；都命中不了才认领/报孤儿",
-        "扫不到的标 missing（不删记录），只报「刚刚丢失」，不会每轮复读",
+        "按原路径和文件身份核对回收站，证据不足时保留 missing，不自动补下载",
         "--adopt 适合放进 cron：外部工具写进来的新文件会被自动收编"
       ]
     },
@@ -2330,7 +2356,7 @@
       "usage": "astra lib where <资产id>",
       "options": {},
       "notes": [
-        "读时自愈：查到的那一刻会 lstat 每个位置，存在就修回 present，不存在就立刻标 missing",
+        "未挂载目录返回离线提示。已删除、在回收站或已关联的历史路径不会自动改回 present",
         "文件被挪走了这里只会标 missing —— 找新位置要靠 lib scan（它用 inode / 指纹认回）"
       ]
     },
@@ -2370,7 +2396,7 @@
     },
     {
       "command": "lib stats",
-      "summary": "资产库概览：数量、丢失数、总大小、按平台分布",
+      "summary": "资产库概览：在库、缺失、已关联、回收站、逻辑删除与待恢复",
       "usage": "astra lib stats",
       "options": {}
     },
@@ -3103,6 +3129,14 @@
         "每页约 13–20 条，`--limit` 超过一页会自动翻页",
         "要把整份列表存进 PG 用 `scripts/douyin_crawl_list.py` + `douyin_ingest_pg.py`（crawl.douyin_list_view）"
       ]
+    },
+    {
+      "command": "douyin folders",
+      "summary": "列出抖音自建收藏夹的名称、ID 和作品数。全部收藏作品用 douyin collects",
+      "usage": "astra douyin folders [--cursor <n>]",
+      "options": {
+        "--cursor <value>": "上一页的 nextCursor，默认从头取 20 个收藏夹"
+      }
     },
     {
       "command": "douyin login",
@@ -3902,10 +3936,11 @@
     {
       "command": "schedule add",
       "summary": "新建定时任务（间隔式）",
-      "usage": "astra schedule add <名字> --every 6h --cmd \"music subscribe run\"",
+      "usage": "astra schedule add <名字> --every 6h --cmd \"music subscribe run\" [--disabled]",
       "options": {
         "--every <间隔>": "间隔，如 30m / 6h / 1d",
-        "--cmd <命令>": "要执行的 astra 子命令（不含 astra）"
+        "--cmd <命令>": "要执行的 astra 子命令（不含 astra）",
+        "--disabled": "创建时即停用，手动 enable 后才参与定时执行"
       },
       "notes": [
         "`--every` 支持 30m / 6h / 1d，也可直接给分钟数。",
@@ -4405,6 +4440,107 @@
       },
       "notes": [
         "缓存由 `astra booth item` 写入；查过的商品不会再打 BOOTH。"
+      ]
+    },
+    {
+      "command": "github library sync",
+      "summary": "完整同步 Star 收藏和仓库摘要到 Astra",
+      "usage": "astra github library sync",
+      "options": {},
+      "notes": [
+        "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。"
+      ]
+    },
+    {
+      "command": "github library",
+      "summary": "搜索已同步的名称、简介、主题、语言和中文分类",
+      "usage": "astra github library [关键词...] [--days 30] [--limit 20]",
+      "options": {
+        "--limit <value>": "返回条数",
+        "--days <value>": "按快照中的最近推送时间筛选并倒序"
+      },
+      "notes": [
+        "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。"
+      ]
+    },
+    {
+      "command": "github discover",
+      "summary": "同步 Star，按公开收藏兴趣或关键词发现近 90 天活跃的开源项目",
+      "usage": "astra github discover [关键词...] [--limit 5] [--preview|--notify]",
+      "options": {
+        "--limit <value>": "返回条数",
+        "--notify": "通过 Astra 所有已配置通知渠道推送，可能包含私人仓库信息",
+        "--preview": "只预览，不写推荐历史"
+      },
+      "notes": [
+        "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。",
+        "排除已收藏和已推荐的项目。首次没有主题时从热门仓库开始。"
+      ]
+    },
+    {
+      "command": "github discover history",
+      "summary": "查看历史推荐及理由",
+      "usage": "astra github discover history [--limit 20]",
+      "options": {
+        "--limit <value>": "返回条数"
+      },
+      "notes": [
+        "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。"
+      ]
+    },
+    {
+      "command": "github watch add",
+      "summary": "在 Astra 订阅仓库或作者，首次只建基线",
+      "usage": "astra github watch add <owner/repo|用户> [--event release]",
+      "options": {
+        "--event <value>": "release（默认）/ commit / issue / pr / author（用户公开动态）"
+      },
+      "notes": [
+        "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。"
+      ]
+    },
+    {
+      "command": "github watch list",
+      "summary": "查看本地订阅和上次检查时间",
+      "usage": "astra github watch list",
+      "options": {},
+      "notes": [
+        "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。"
+      ]
+    },
+    {
+      "command": "github watch remove",
+      "summary": "移除指定事件的本地订阅",
+      "usage": "astra github watch remove <owner/repo|用户> [--event release]",
+      "options": {
+        "--event <value>": "release（默认）/ commit / issue / pr / author（用户公开动态）"
+      },
+      "notes": [
+        "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。"
+      ]
+    },
+    {
+      "command": "github watch run",
+      "summary": "增量检查所有订阅并推进成功项游标",
+      "usage": "astra github watch run [--notify]",
+      "options": {
+        "--notify": "通过 Astra 所有已配置通知渠道推送，可能包含私人仓库信息"
+      },
+      "notes": [
+        "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。"
+      ]
+    },
+    {
+      "command": "github monitor",
+      "summary": "检查默认分支 CI、Dependabot 和 Fork 上游差距",
+      "usage": "astra github monitor [owner/repo...] [--limit 3] [--notify]",
+      "options": {
+        "--limit <value>": "返回条数",
+        "--notify": "通过 Astra 所有已配置通知渠道推送，可能包含私人仓库信息"
+      },
+      "notes": [
+        "GitHub 只读。设备仅可查询公开索引、预览推荐和巡检，不可通知。",
+        "不指定时取自己最近推送的仓库，最多 10 个。unavailable 表示未获取，不能当作正常。"
       ]
     }
   ],

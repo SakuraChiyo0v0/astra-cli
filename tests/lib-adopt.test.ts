@@ -113,7 +113,7 @@ test('gif 也是资产（官方活动图里全是动图）', async () => {
   try {
     await migrate(db)
     await addRoot(db, 'bili', root)
-    writeFileSync(path.join(root, 'UP', '作品', 'anim.gif'), 'GIF89a-bytes')
+    writeFileSync(path.join(root, 'UP', '作品', 'anim.gif'), Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'))
 
     const r = await adopt(db, { kinds: ['image'] })
     assert.equal(r.adopted, 1)

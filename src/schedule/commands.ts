@@ -22,7 +22,7 @@ import {
 const add: Command = {
   name: 'schedule add',
   summary: '新建定时任务（间隔式）',
-  usage: 'astra schedule add <名字> --every 6h --cmd "music subscribe run"',
+  usage: 'astra schedule add <名字> --every 6h --cmd "music subscribe run" [--disabled]',
   notes: [
     '`--every` 支持 30m / 6h / 1d，也可直接给分钟数。',
     '不需要守护进程：`schedule tick` 跑到期任务，用 crontab 每分钟调一次即可。',
@@ -33,13 +33,14 @@ const add: Command = {
   options: {
     every: { type: 'string', description: '间隔，如 30m / 6h / 1d', valueName: '间隔' },
     cmd: { type: 'string', description: '要执行的 astra 子命令（不含 astra）', valueName: '命令' },
+    disabled: { type: 'boolean', description: '创建时即停用，手动 enable 后才参与定时执行' },
   },
   async run(ctx) {
     const every = typeof ctx.values.every === 'string' ? ctx.values.every : ''
     const cmd = typeof ctx.values.cmd === 'string' ? ctx.values.cmd : ''
     if (!every) throw invalidInput('缺少 --every', '例如 `--every 6h`')
     if (!cmd) throw invalidInput('缺少 --cmd', '例如 `--cmd "music subscribe run"`')
-    const created = await addSchedule({ name: ctx.positionals[0]!, command: cmd, interval: every })
+    const created = await addSchedule({ name: ctx.positionals[0]!, command: cmd, interval: every, disabled: !!ctx.values.disabled })
     return okResult(created)
   },
 }

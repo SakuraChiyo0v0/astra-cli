@@ -174,14 +174,16 @@ const find: Command = {
     if (!keyword) throw invalidInput('要给关键词', '例：astra hupu find 房价')
     const limit = num(values.limit, 20, 1, 100, '--limit')
     const db = await openHupuDb()
-    const rows = await searchPosts(db, keyword, limit)
-    const total = await countPosts(db)
+    const [hits,total] = await Promise.all([
+      searchPosts(db, keyword, limit + 1), countPosts(db),
+    ]).finally(() => db.conn.close())
+    const rows = hits.slice(0,limit)
     return {
       ...okResult({
         keyword,
         total,
         returned: rows.length,
-        truncated: rows.length >= limit,
+        truncated: hits.length > limit,
         items: rows,
       }),
       table: {

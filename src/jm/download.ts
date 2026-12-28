@@ -1,3 +1,4 @@
+import { guard } from '../core/db/retention.ts'
 /**
  * 下载一本 / 一章：取图 → 解混淆 → 校验 → 落盘 → 登记资产库。
  */
@@ -89,6 +90,7 @@ export async function downloadChapter(
   chapter: ChapterDetail,
   options: { force?: boolean; concurrency?: number; signal?: AbortSignal } = {},
 ): Promise<ChapterDownloadResult> {
+  await guard(chapter.images.map((_, i) => 'jm:' + jmNativeId(album.id,chapter.sort,i+1)))
   const dir = chapterDir(album, chapter)
   const targets = chapter.images.map((imgName, index) => pageFile(album, chapter, index, imgName))
 

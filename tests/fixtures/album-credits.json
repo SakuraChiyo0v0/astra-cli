@@ -1,0 +1,58 @@
+{
+  "t": {
+    "id": "186003",
+    "title": "外婆",
+    "artists": [
+      "周杰伦",
+      "张欣瑜"
+    ],
+    "album": "七里香",
+    "albumId": "18903",
+    "durationMs": 244000,
+    "coverUrl": null,
+    "aliases": [],
+    "translations": [],
+    "trackNo": 4,
+    "discNo": "1",
+    "publishTime": 1091462400000,
+    "popularity": 95,
+    "fee": 0
+  },
+  "lists": [
+    [
+      {
+        "id": "94230",
+        "title": "外婆",
+        "artists": [
+          "周杰伦"
+        ],
+        "album": "七里香",
+        "seconds": 244
+      }
+    ],
+    [
+      {
+        "id": "0027gHes1HjRNe",
+        "numeric": "102065748",
+        "title": "外婆",
+        "artists": [
+          "周杰伦"
+        ],
+        "album": "七里香",
+        "seconds": 244
+      }
+    ],
+    [
+      {
+        "id": "01546DADC5C5C66518DCB8BFC90F2A7D",
+        "numeric": "32144420",
+        "title": "外婆",
+        "artists": [
+          "周杰伦"
+        ],
+        "album": "七里香",
+        "seconds": 244
+      }
+    ]
+  ]
+}

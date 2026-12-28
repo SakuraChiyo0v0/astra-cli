@@ -1,3 +1,4 @@
+import { guard } from '../core/db/retention.ts'
 /**
  * 一首歌的完整流水线：
  *   曲库去重 → 补全元数据 → 取直链（实测音质）→ 下载到临时文件 → 复核格式
@@ -18,6 +19,7 @@ import { getConfig, musicRoot } from '../core/config.ts'
 import { progress } from '../core/output.ts'
 import { probeFile, extensionFor, type Quality, type AudioFormat } from './audio.ts'
 import { albumInfo, beijingDate, lyric, type AlbumInfo, type Track } from './netease.ts'
+import { verifyRoute } from './verify-route.ts'
 import { resolveUrl } from './resolve.ts'
 import { audioPayload, writeTags, type TagData } from '../core/audio-tags.ts'
 import { renderTemplate, resolveInside } from './paths.ts'
@@ -109,7 +111,7 @@ async function fetchBuffer(url: string, signal?: AbortSignal): Promise<{ data: B
 }
 
 /** 下载到临时文件。直链常是 http，CDN 有时会断流，按 Range 续一次。 */
-async function downloadTo(url: string, file: string, expectedBytes: number | null, signal?: AbortSignal): Promise<number> {
+export async function downloadTo(url: string, file: string, expectedBytes: number | null, signal?: AbortSignal): Promise<number> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const already = attempt === 0 ? 0 : await stat(file).then((s) => s.size).catch(() => 0)
     const headers: Record<string, string> = already > 0 ? { Range: `bytes=${already}-` } : {}
@@ -222,6 +224,9 @@ export async function downloadTrack(track: Track, options: DownloadOptions): Pro
   // 从精选集**搬**回原专辑 —— 否则并行下载时谁先下完谁占，等于随机。
   const byId = await findTrack('wy', track.id)
   const hit = byId ?? await findByFingerprint('wy', trackFingerprint(track.title, track.artists, track.durationMs))
+  const keys = ['wy:' + track.id]
+  if (hit && hit.albumId && track.albumId && String(hit.albumId) === String(track.albumId)) keys.push('wy:' + hit.id)
+  await guard(keys)
   let existing = hit && !hit.missing && !options.force ? hit : null
   // 归位时要清理的旧文件。**只有新文件确认落盘后才删它**（P4#6）
   let reassignFrom: string | null = null
@@ -334,7 +339,11 @@ export async function downloadTrack(track: Track, options: DownloadOptions): Pro
     existing = null
   }
 
-  const resolved = await resolveUrl(track, quality, signal)
+  const excluded=new Set<string>()
+  for(;;){
+  const resolved = await resolveUrl(track, quality, signal,excluded)
+  const warningStart=warnings.length
+  let checking=true
   if (resolved.downgraded) warnings.push(`请求 ${quality}，音源只给到 ${resolved.probe.quality}`)
 
   const root = musicRoot()
@@ -367,15 +376,26 @@ export async function downloadTrack(track: Track, options: DownloadOptions): Pro
 
   try {
     progress('music.download', { id: track.id, title: track.title, quality: resolved.probe.quality, bytes: resolved.probe.bytes })
-    const size = await downloadTo(resolved.url, tmp, resolved.probe.bytes, signal)
+    let size = await downloadTo(resolved.url, tmp, resolved.probe.bytes, signal)
     const probe = await probeFile(tmp, track.durationMs)
     if (probe.problem) throw new AstraError('BAD_AUDIO', `下载到的文件不是音频：${probe.problem}`, { exitCode: 5, retryable: true })
-    // 时长对不上，多半是拿错了版本（Live / 剪辑版）或文件被截断。差 10 秒以上提醒
+    if(probe.format!==resolved.probe.format||(resolved.probe.bytes!==null&&size!==resolved.probe.bytes)){
+      throw new AstraError('BAD_AUDIO','下载文件格式或长度与探测结果不符',{exitCode:5})
+    }
+    if (resolved.sourceId !== 'official' || probe.format === 'flac') {
+      const verified=await verifyRoute(tmp,track,probe,signal,resolved.creditConfirmed)
+      if (resolved.creditConfirmed) warnings.push('多平台核实主唱署名，保留原专辑完整歌手列表')
+      if (verified.trimmedBytes) {
+        size -= verified.trimmedBytes
+        warnings.push(`已清理 FLAC 末帧后的 ${verified.trimmedBytes} 字节，重新解码及 PCM 校验通过`)
+      }
+    }
+    // 不允许未通过校验的候选进入写标签和入库阶段。
     const actualSeconds = probe.flac && probe.flac.sampleRate > 0 ? probe.flac.totalSamples / probe.flac.sampleRate : null
     if (actualSeconds !== null && track.durationMs && Math.abs(actualSeconds - track.durationMs / 1000) > 10) {
-      warnings.push(`音频时长 ${Math.round(actualSeconds)} 秒，与网易云记录的 ${Math.round(track.durationMs / 1000)} 秒不一致，可能不是同一版本`)
+      throw new AstraError("BAD_AUDIO","实测时长与目标不符",{exitCode:5})
     }
-    if (probe.format !== resolved.probe.format) warnings.push(`探测为 ${resolved.probe.format}，下载后实为 ${probe.format}`)
+    checking=false
 
     // 歌词
     const lyricMode = getConfig('music.lyric')
@@ -549,8 +569,22 @@ export async function downloadTrack(track: Track, options: DownloadOptions): Pro
       wordLyricFile: lineLyricFile,
       warnings,
     }
+  } catch(err){
+    // 只重试取流、下载或媒体校验失败。写库、磁盘、用户取消均不重试。
+    if(!checking || signal?.aborted || !canSwitch(err))throw err
+    const key=resolved.sourceId+'@'+resolved.route
+    if(excluded.has(key))throw err
+    excluded.add(key)
+    warnings.splice(warningStart)
+    warnings.push(key+' 下载或校验失败，已切换音源')
+    progress('music.source.retry',{source:key})
   } finally {
     await rm(tmp, { force: true })
     await rm(`${tmp}.tagging`, { force: true })
   }
+}
+}
+export function canSwitch(err:unknown):boolean{
+  return err instanceof AstraError ? ['BAD_AUDIO','DOWNLOAD_FAILED','HTTP_ERROR','NETWORK_ERROR','TIMEOUT'].includes(err.code) :
+    err instanceof Error && (err.name==='TimeoutError'||(err instanceof TypeError&&err.message==='fetch failed'))
 }

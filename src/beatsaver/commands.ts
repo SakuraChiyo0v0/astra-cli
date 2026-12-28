@@ -44,7 +44,8 @@ const search: Command = {
     const limit = Math.max(1, Math.min(100, Number(values.limit ?? '20') || 20))
     let maps: BsMap[]
     try {
-      maps = await searchMaps(q, page, sort)
+      const phrase = !values.sort && !q.includes('"') && /\s/.test(q)
+      maps = await searchMaps(phrase ? `"${q}"` : q, page, sort)
     } catch (e) {
       throw new AstraError('BEATSAVER_FAILED', `查询失败：${(e as Error).message}`, {
         hint: 'BeatSaver 可能临时限流，稍后再试；也检查网络/代理',

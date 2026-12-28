@@ -199,6 +199,16 @@ export function parseKanunuBody(html: string): string[] {
   return htmlParagraphs([...html.matchAll(/<p>([\s\S]*?)<\/p>/g)].map((m) => m[1]).join('<br>'))
 }
 
+// 老版短篇没有章节链接，作家栏下面的单元格就是全文。
+export function inlineStory(html: string): string[] {
+  const writer = html.search(/href=["']\/files\/writer\/\d+\.html["']/i)
+  if (writer < 0) return []
+  const block = /<td\s+align=["']left["']>\s*(<p>[\s\S]*?)<\/td>/i.exec(html.slice(writer))?.[1]
+  if (!block || /<a\s|<table|<script/i.test(block)) return []
+  const paragraphs = parseKanunuBody(block)
+  return paragraphs.length >= 5 ? paragraphs : []
+}
+
 export const kanunu: NovelSource = {
   name: 'kanunu',
   description: '出版读物（简体）：国内外文学、推理、科幻、武侠，靠本地索引按书名找',
@@ -220,6 +230,8 @@ export const kanunu: NovelSource = {
     const html = await get(url, signal)
     const { title, author } = parseKanunuMeta(html)
     const volumes = parseKanunuToc(html)
+    if (title && !volumes.length && inlineStory(html).length)
+      volumes.push({title:'正文',chapters:[{id:'inline',title}]})
     if (!title || volumes.length === 0) {
       throw new AstraError('NOVEL_SITE_CHANGED', `努努书坊书页上没找到书名或目录：${normalizeBookPath(id)}`, { exitCode: 5 })
     }
@@ -227,6 +239,11 @@ export const kanunu: NovelSource = {
   },
 
   async chapter(book, chapter, signal) {
+    if (chapter.id === 'inline') {
+      const paragraphs = inlineStory(await get(book.url,signal))
+      if (!paragraphs.length) throw new AstraError('NOVEL_SITE_CHANGED','短篇正文不可用',{exitCode:5})
+      return { paragraphs,images:[] }
+    }
     const html = await get(`${book.url}${chapter.id}.html`, signal)
     return { paragraphs: parseKanunuBody(html), images: [] }
   },

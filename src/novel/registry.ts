@@ -76,7 +76,12 @@ export async function searchAll(keyword: string, only?: NovelSource, signal?: Ab
   const perSource: Record<string, number | string> = {}
   const results = await Promise.all(pool.map(async (source) => {
     try {
-      const hits = await source.search(keyword, signal)
+      const raw = await source.search(keyword, signal)
+      const kw = normalizeTitle(keyword)
+      // 8novel 无匹配时还会返回推荐书。
+      const hits = source === eightnovel && kw
+        ? raw.filter(h => normalizeTitle(h.title).includes(kw) || normalizeTitle(h.author ?? '').includes(kw))
+        : raw
       perSource[source.name] = hits.length
       return hits
     } catch (err) {

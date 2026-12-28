@@ -341,7 +341,7 @@ async function makeHistoryProbe(): Promise<(bvid: string, page: number) => boole
     //
     // `jobs` 表没有 domain 列（域信息在 kind / meta 里），所以从 `job_items`
     // 的 meta 认 bvid：bili 的项才有 `bvid` 字段，音乐的没有，天然区分开了。
-    const rows = await all<{ meta: string | null }>("select meta from job_items where status in ('downloaded', 'skipped') and meta like '%\"bvid\"%'")
+    const rows = await all<{ meta: string | null }>("select meta from job_items where status in ('downloaded', 'skipped') and (error is null or error not like '[ASSET_HELD]%') and meta like '%\"bvid\"%'")
     for (const row of rows) {
       let meta: Record<string, unknown> = {}
       try {
@@ -469,7 +469,7 @@ export async function runBiliSubscription(
 export async function recordSubscriptionPages(subscriptionId: string, jobId: string | null): Promise<void> {
   if (!jobId) return
   const rows = await all<{ native_id: string; status: string; meta: string | null }>(
-    "select native_id, status, meta from job_items where job_id = ? and status in ('downloaded', 'skipped')",
+    "select native_id, status, meta from job_items where job_id = ? and status in ('downloaded', 'skipped') and (error is null or error not like '[ASSET_HELD]%')",
     [jobId],
   )
   if (rows.length === 0) return

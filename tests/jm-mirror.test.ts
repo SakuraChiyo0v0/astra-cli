@@ -8,6 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { downloadChapter } from '../src/jm/download.ts'
+import { closeState } from '../src/core/state.ts'
 import type { AlbumDetail, ChapterDetail } from '../src/jm/client.ts'
 import { SqliteConn, sqliteDialect } from '../src/core/db/sqlite.ts'
 import { migrate } from '../src/core/db/migrations.ts'
@@ -79,6 +80,7 @@ test('页都完整时 already_have，并按本子/话数/页码登记', async ()
     assert.equal(files.length, 1)
     assert.equal(files[0]!.rel_path, path.join('123 书', '03', '001.jpg'))
   } finally {
+    await closeState()
     await db.conn.close()
     if (prevDb === undefined) delete process.env.ASTRA_DB_URL
     else process.env.ASTRA_DB_URL = prevDb

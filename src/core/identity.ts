@@ -25,6 +25,7 @@ export interface Identity {
   tokenId?: string
   readOwnerAssets?: boolean
   readBiliHistory?: boolean
+  readPublicGithub?: boolean
 }
 
 /** 没有令牌时的主体：本机使用者。 */

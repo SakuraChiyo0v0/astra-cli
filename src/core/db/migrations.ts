@@ -408,7 +408,17 @@ const M0008: Migration = {
   },
 }
 
-export const MIGRATIONS: Migration[] = [M0001, M0002, M0003, M0004, M0005, M0006, M0007, M0008]
+const M0009: Migration = {
+  id: 'astra_0009_archive_roots',
+  summary: '归档已停用的根目录，保留历史位置',
+  up: {
+    sqlite: ['alter table roots add column archived_at text'],
+    postgres: ['alter table roots add column if not exists archived_at timestamptz'],
+    mysql: [],
+  },
+}
+
+export const MIGRATIONS: Migration[] = [M0001, M0002, M0003, M0004, M0005, M0006, M0007, M0008, M0009]
 
 /** 状态表必须的迁移 id。 */
 export const STATE_MIGRATION = M0008.id

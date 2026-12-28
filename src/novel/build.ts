@@ -1,3 +1,4 @@
+import { guard } from '../core/db/retention.ts'
 /**
  * 抓章与成书。
  *
@@ -133,6 +134,7 @@ export async function packBook(
   options: { simplified: boolean; language: string; signal?: AbortSignal },
 ): Promise<PackResult> {
   const dir = chapterCacheDir(sourceKey, book.id)
+  await guard([`novel-${sourceKey}:${book.id}${plan.volumeKey ? ':' + plan.volumeKey : ''}`])
   const missing = plan.chapters.filter((c) => !existsSync(chapterCacheFile(sourceKey, book.id, c.id)))
   if (missing.length > 0) {
     throw new AstraError('NOVEL_INCOMPLETE', `还有 ${missing.length} 章没取到，不出半本书`, {

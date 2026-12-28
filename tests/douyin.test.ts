@@ -15,7 +15,7 @@ import path from 'node:path'
 test('douyin 是命令组，且命令齐全', async () => {
   assert.equal((await commandGroup('douyin')), true)
   const names = (await groupCommands('douyin'))
-  for (const expected of ['douyin get', 'douyin info', 'douyin hot', 'douyin related', 'douyin likes', 'douyin collects', 'douyin comments', 'douyin login', 'douyin whoami', 'douyin logout', 'douyin doctor']) {
+  for (const expected of ['douyin get', 'douyin info', 'douyin hot', 'douyin related', 'douyin likes', 'douyin collects', 'douyin folders', 'douyin comments', 'douyin login', 'douyin whoami', 'douyin logout', 'douyin doctor']) {
     assert.ok(names.includes(expected), `缺 ${expected}`)
   }
 })
@@ -197,4 +197,16 @@ test('parseCookieInput：跨域请求（不带 cookie 的那种 cURL）要指出
 test('normalizeAweme：标题里的换行压成空格', () => {
   const item = normalizeAweme({ aweme_id: '1', desc: '第一行\n第二行\r\n第三行', video: { bit_rate: [] } })
   assert.equal(item.title, '第一行 第二行 第三行')
+})
+
+test('收藏夹与收藏作品分开，识别空列表、分页和登录失效', async () => {
+  const { parseFolderPage } = await import('../src/douyin/api.ts')
+  assert.deepEqual(parseFolderPage({ status_code: 0, total_number: 0, collects_list: null, has_more: false }),
+    { total: 0, folders: [], nextCursor: null })
+  const page = parseFolderPage({ status_code: 0, cursor: 20, has_more: 1, total_number: 21,
+    collects_list: [{ collects_id: '123', collects_name: '资料', total_number: 12 }] })
+  assert.equal(page.nextCursor, '20')
+  assert.deepEqual(page.folders, [{ id: '123', name: '资料', count: 12 }])
+  assert.throws(() => parseFolderPage({ status_code: 8 }), /登录/)
+  assert.throws(() => parseFolderPage({ status_code: 0 }), /响应异常/)
 })

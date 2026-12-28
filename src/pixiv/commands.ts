@@ -1,3 +1,4 @@
+import { holds } from '../core/db/retention.ts'
 /**
  * `astra pixiv ...`：Pixiv 的查询与单作品下载。
  *
@@ -9,7 +10,8 @@
  */
 import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { verifyImage } from '../core/imagecheck.ts'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { link, mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { mirrorFile } from '../core/db/mirror.ts'
 import { getConfig } from '../core/config.ts'
@@ -154,6 +156,7 @@ interface PullSummary {
   downloaded: number
   skipped: number
   failed: number
+  held: number
   r18Skipped: number
   files: string[]
   errors: { file: string; error: string }[]
@@ -161,7 +164,7 @@ interface PullSummary {
 
 /** 一批作品 id → 落盘。pull / user --pull / sub run 都走这里，行为保持一致。 */
 async function pullWorks(ids: number[], opts: PullOptions): Promise<PullSummary> {
-  const out: PullSummary = { works: 0, pages: 0, downloaded: 0, skipped: 0, failed: 0, r18Skipped: 0, files: [], errors: [] }
+  const out: PullSummary = { works: 0, pages: 0, downloaded: 0, skipped: 0, failed: 0, held: 0, r18Skipped: 0, files: [], errors: [] }
   const seen = new Set<number>()
   for (const id of ids) {
     if (seen.has(id)) continue
@@ -188,9 +191,15 @@ async function pullWorks(ids: number[], opts: PullOptions): Promise<PullSummary>
     // 多页作品和同画师其他作品平铺在一起时，肉眼分不清哪些页属于同一作品；
     // 文件名里仍保留 illustId，旧脚本的 `*_pN.*` glob 照样能认，只是多了一层目录。
     const target = join(root, detail.userId, detail.id)
-    if (!opts.dry) await mkdir(target, { recursive: true })
+    const blocked = await holds(pages.map(page => `pixiv:${detail.id}_p${page.page}`))
 
     for (const page of pages) {
+      if (blocked.has(`pixiv:${detail.id}_p${page.page}`)) {
+        out.held++
+        out.skipped++
+        continue
+      }
+      if (!opts.dry) await mkdir(target, { recursive: true })
       const file = join(target, `${detail.id}_p${page.page}.${page.ext}`)
       // 旧布局的同一个文件：存在就搬进新目录，当作已下载 —— 否则升级后会把整个库重下一遍。
       const legacy = join(root, detail.userId, `${detail.id}_p${page.page}.${page.ext}`)
@@ -200,6 +209,11 @@ async function pullWorks(ids: number[], opts: PullOptions): Promise<PullSummary>
         } catch {
           /* 搬不动就当没下过，后面会重下 */
         }
+      }
+      if (existsSync(file) && statSync(file).size === 0) {
+        out.failed++
+        out.errors.push({ file, error: '检测到已有空文件，保留现场，需核实后修复' })
+        continue
       }
       if (existsSync(file) && statSync(file).size > 0) {
         out.skipped += 1
@@ -240,7 +254,14 @@ async function pullWorks(ids: number[], opts: PullOptions): Promise<PullSummary>
             buf = await fetchVerified(page.regular, undefined)
           }
         }
-        await writeFile(file, buf)
+        // 临时文件与目标同目录。发布时不覆盖已有位置，包括空文件和并发下载。
+        const tmp = file + '.' + randomUUID() + '.tmp'
+        await writeFile(tmp, buf, { flag: 'wx', flush: true })
+        try {
+          await link(tmp, file)
+        } finally {
+          await unlink(tmp)
+        }
         out.downloaded += 1
         out.files.push(file)
         // 同步进资产库（不 await：资产库出错不能影响下载结果）
@@ -491,7 +512,7 @@ const user: Command = {
       table: {
         headers: ['项目', '数量'],
         rows: [['作品', summary.works], ['页', summary.pages], ['新下载', summary.downloaded],
-               ['已存在', summary.skipped], ['R-18 跳过', summary.r18Skipped], ['失败', summary.failed]],
+               ['已存在', summary.skipped - summary.held], ['保护跳过', summary.held], ['R-18 跳过', summary.r18Skipped], ['失败', summary.failed]],
       },
     }
   },
@@ -853,6 +874,10 @@ const pull: Command = {
     const dir = resolveDir(values.out)
     const outExplicit = typeof values.out === 'string' && values.out.trim() !== ''
     const pages = values.pages ? num(values.pages, 0, 1, 100, '--pages') : undefined
+    if (pages === 1) {
+      const reason = (await holds([`pixiv:${id}_p0`])).get(`pixiv:${id}_p0`)
+      if (reason) return { data: { illustId:id, pages:1, held:1, reason, skipped:1, downloaded:0, failed:0, files:[] } }
+    }
     const detail = await illustDetail(id)
     if (detail.xRestrict > 0 && !r18Allowed(values.r18)) {
       throw new AstraError('R18_BLOCKED', '这是 R-18 作品，默认不下载', {
@@ -877,6 +902,7 @@ const pull: Command = {
         userId: Number(detail.userId),
         pages: summary.pages,
         downloaded: summary.downloaded,
+        held: summary.held,
         skipped: summary.skipped,
         failed: summary.failed,
         files: summary.files,

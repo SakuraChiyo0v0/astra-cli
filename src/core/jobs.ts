@@ -419,7 +419,11 @@ export async function runWorker(domain: string, jobId: string): Promise<void> {
         const outcome = await handler.handle({ seq: item.seq, id: item.native_id, meta: parseJson(item.meta) ?? {} }, ctx)
         await ctx.report(item.seq, outcome)
       } catch (err) {
-        await ctx.report(item.seq, { status: 'failed', error: (err as Error).message })
+        if (err instanceof AstraError && err.code === 'ASSET_HELD') {
+          await ctx.report(item.seq, { status: 'skipped', note: '[ASSET_HELD] ' + err.message })
+        } else {
+          await ctx.report(item.seq, { status: 'failed', error: (err as Error).message })
+        }
       }
     }
   }
@@ -493,7 +497,7 @@ async function finish(domain: string, jobId: string): Promise<void> {
   const failed = (items ?? []).filter((i) => i.status === 'failed')
   const lines = [
     `【${job.title}】${statusLabel(job.status)}`,
-    `共 ${job.total} 项：新完成 ${job.done}，已有 ${job.skipped}，失败 ${job.failed}`,
+    `共 ${job.total} 项：新完成 ${job.done}，跳过 ${job.skipped}，失败 ${job.failed}`,
     ...(handler ? handler.summary(items ?? []) : []),
     ...extra,
     ...failed.slice(0, 5).map((i) => `✗ ${i.title}${i.subtitle ? ` - ${i.subtitle}` : ''}：${i.error ?? ''}`),

@@ -258,7 +258,7 @@ export async function stats(conn: Conn, options: { days?: number; groupBy?: 'cha
         avg(m.cs) as cs, avg(m.damage_champ) as dmg, avg(m.duration_sec) as dur
       from ${t('lol_match')} m ${join}
       ${where.length ? `where ${where.join(' and ')}` : ''}
-      group by ${group} order by games desc`,
+      ${options.groupBy ? `group by ${group}` : 'having count(*) > 0'} order by games desc`,
     params,
   )
   return rows.map((r) => ({

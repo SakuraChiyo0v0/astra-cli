@@ -114,7 +114,13 @@ export async function loadEnabledSources(): Promise<{ loaded: { record: LxSource
     const file = path.join(lxDir(), record.file)
     let pending = cache.get(record.sha256)
     if (!pending) {
-      pending = (async () => loadLxSource(readFileSync(file, 'utf8'), record.file))()
+      pending = (async () => {
+        const code = readFileSync(file, 'utf8')
+        if (createHash('sha256').update(code).digest('hex') !== record.sha256) {
+          throw new Error('音源脚本与导入记录不一致，请重新审核后导入')
+        }
+        return loadLxSource(code, record.file)
+      })()
       cache.set(record.sha256, pending)
     }
     try {

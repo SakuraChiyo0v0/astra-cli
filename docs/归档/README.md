@@ -5,6 +5,7 @@
 
 | 日期 | 文档 | 一句话 |
 |-|-|-|
+| 2026-12-28 | [GitHub 只读接入](2026-12-28%20GitHub%20只读接入.md) | 通过 gh 接入订阅、发现、收藏和巡检。记录宿主机身份边界、权限缺失和命令快照验证。 |
 | 2026-11-09 | [会话存档进库](2026-11-09%20会话存档进库.md) | 新增 `astra archive sync`：读 Hermes 的 `state.db` 增量写进本库（PG 用 `hermes` schema，SQLite 用 `hermes_*`）。坑：迁移号跟主线的资产可见性撞了，顺延成 0006 并加 `astra_` 前缀；`db-adapter` 测试里写死了迁移清单，要同步改三处 |
 | 2026-11-09 | [comic 后台任务与订阅](2026-11-09%20comic%20后台任务与订阅.md) | 复用 `core/jobs.ts`，一话一项；订阅复用 `subscriptions` 表，基线 + 只记成功的话。顺带发现 `music subscribe` 从没按 kind 过滤，B 站订阅一直混在音乐列表里；`mirrorFile` 在漫画目录不是 lib root 时静默不登记，现在结果里报 `registered` |
 | 2026-10-29 | [comic 域纯 TS 落地](2026-10-29%20comic%20域纯%20TS%20落地.md) | 新增 `comic get/info/search/doctor`：纯 TS 打移动端 API，不依赖 jmcomic-web。AES 密钥是 md5 hex 的 ASCII（不是 raw digest）；解混淆用 ffmpeg 竖条重排（单文件产物塞不进 sharp）；album 接口里 scramble_id 恒为 0，真值要另打 chapter_view_template |
