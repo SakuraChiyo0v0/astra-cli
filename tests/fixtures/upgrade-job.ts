@@ -1,0 +1,35 @@
+// 在隔离的正式旧版安装中通过宿主任务代理建立绑定。只模拟下载完成，不启动外部 worker。
+import assert from 'node:assert/strict'
+import { openAuth, resolveToken } from '../../src/core/auth.ts'
+import { readToken, setIdentity, setToken } from '../../src/core/identity.ts'
+import { createDomainJobs, runDomainCommand } from '../../src/core/plugins/domain-jobs.ts'
+import { resolveBundle } from '../../src/core/plugins/loader.ts'
+import { snapshot } from '../../src/core/plugins/state.ts'
+import { closeState, run } from '../../src/core/state.ts'
+
+const version = process.argv[2]
+assert.ok(process.env.ASTRA_HOME && version && ['2.3.0', '2.3.1'].includes(version))
+const local = readToken()
+assert.ok(local && local.source === 'file')
+const db = await openAuth()
+try {
+  const hit = await resolveToken(db, local.token, { touch: false })
+  assert.ok(hit && hit.principal.kind === 'owner')
+  setIdentity({ ...hit.principal, source: local.source, tokenId: hit.tokenId })
+  setToken(local.token)
+} finally {
+  await db.conn.close()
+}
+const bundle = resolveBundle(snapshot(), 'music', version)
+const proxy = createDomainJobs(bundle)
+const ctx = { positionals: [], signal: new AbortController().signal, values: {} }
+try {
+  const job = await runDomainCommand(bundle, 'music get', ctx, () =>
+    proxy.createJob({ domain: 'music', kind: 'songs', title: 'fixture-private', items: [{ id: '1', title: 'one' }] }),
+  )
+  await run("update job_items set status='downloaded' where job_id=?", [job.id])
+  await run("update jobs set status='done', done=1 where id=?", [job.id])
+  console.log(JSON.stringify({ ok: true, data: { id: job.id } }))
+} finally {
+  await closeState()
+}

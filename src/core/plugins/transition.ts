@@ -1,4 +1,9 @@
 import { openDatabase } from '../db/index.ts'
+import type { Conn } from '../db/adapter.ts'
+import { createHash } from 'node:crypto'
+import { AstraError } from '../errors.ts'
+import { executionNodeId } from '../paths.ts'
+import type { JobBinding } from './binding.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { hash } from './format.ts'
 import { cachedStable, checkHistory, checkPin, knownIndex, type SignedIndex } from './registry.ts'
@@ -51,21 +56,69 @@ export function updateProof(base: Snapshot, version: string) {
   }
 }
 
+const marked = `meta like '%"!_astra"%' escape '!' or meta like '%"!_abandoned"%' escape '!'`
+
+// 只证明已关闭且不可重试的记录。原始标记总数不变，任意一条无法核实则整批不出证明。
+async function completedProof(conn: Conn, total: number, generation: number) {
+  const digest = createHash('sha256')
+  const verified = new Set<string>()
+  const node = executionNodeId()
+  let count = 0, after: string | undefined, coreRelease: string | undefined
+  while (count < total) {
+    const rows: { id: string; owner: string; meta: string }[] = await conn.query(
+      `select j.* from jobs j where (${marked}) and j.status='done' and j.error is null
+         and j.failed=0 and j.total>0 and j.total=j.done+j.skipped
+         and j.total=(select count(*) from job_items where job_id=j.id)
+         and j.done=(select count(*) from job_items where job_id=j.id and status='downloaded')
+         and j.skipped=(select count(*) from job_items where job_id=j.id and status='skipped')
+         ${after === undefined ? '' : 'and j.id>?'} order by j.id limit 128`,
+      after === undefined ? [] : [after],
+    )
+    if (!rows.length) return
+    for (const row of rows) {
+      try {
+        const meta = JSON.parse(row.meta)
+        const pin = meta?._astra as JobBinding | undefined
+        if (!pin || Object.hasOwn(meta, '_abandoned') || Object.hasOwn(meta, '_dispatch') ||
+            meta._executionNode !== node || typeof meta.domain !== 'string' ||
+            pin.generation > generation || typeof pin.coreRelease !== 'string' ||
+            !/^\d+\.\d+\.\d+$/.test(pin.coreRelease)) return
+        coreRelease ??= pin.coreRelease
+        if (coreRelease !== pin.coreRelease) return
+        const key = hash(JSON.stringify([row.owner, meta.domain, pin]))
+        if (!verified.has(key)) {
+          // 使用原宿主版本复算命令、插件、依赖、实例和主体。只预检，不加载插件或派发任务。
+          const { preflight } = meta.domain === 'bili' ? await import('./binding.ts') : await import('./domain-jobs.ts')
+          await preflight({ domain: meta.domain, owner: row.owner, meta }, coreRelease)
+          verified.add(key)
+        }
+      } catch (error) {
+        if (error instanceof SyntaxError || (error instanceof AstraError && error.code === 'PLUGIN_RESUME_BLOCKED')) return
+        throw error
+      }
+      digest.update(JSON.stringify(row) + '\n')
+      after = row.id
+      count++
+    }
+  }
+  if (count === total && coreRelease) return { count, coreRelease, digest: digest.digest('hex') }
+}
+
 // 升级器需要一次核对任务和调度。只返回计数与计划摘要，绝不序列化参数、主体或任务元数据。
-export async function migrationState() {
+export async function migrationState(generation = 0) {
   const { conn, dialect } = await openDatabase()
   try {
     const schema =
       dialect.name === 'sqlite'
-        ? "select name from sqlite_master where type='table' and name in ('jobs','schedules','astra_schedule_bindings')"
-        : "select table_name as name from information_schema.tables where table_schema=current_schema() and table_name in ('jobs','schedules','astra_schedule_bindings')"
+        ? "select name from sqlite_master where type='table' and name in ('jobs','job_items','schedules','astra_schedule_bindings')"
+        : "select table_name as name from information_schema.tables where table_schema=current_schema() and table_name in ('jobs','job_items','schedules','astra_schedule_bindings')"
     const tables = new Set((await conn.query<{ name: string }>(schema)).map((t) => t.name))
     let active = 0,
       incompatibleJobs = 0
     if (tables.has('jobs')) {
       const [row] = await conn.query<{ active: number; incompatible: number }>(`select
         count(case when status in ('running','queued') then 1 end) as active,
-        count(case when meta like '%"!_astra"%' escape '!' or meta like '%"!_abandoned"%' escape '!' then 1 end) as incompatible
+        count(case when ${marked} then 1 end) as incompatible
         from jobs`)
       active += Number(row!.active)
       incompatibleJobs = Number(row!.incompatible)
@@ -108,9 +161,12 @@ export async function migrationState() {
         bindings.map(({ name, created_at, principal_id }) => [name, created_at, principal_id]),
       ]),
     )
+    const completedJobs = generation > 1 && !active && incompatibleJobs && tables.has('job_items')
+      ? await completedProof(conn, incompatibleJobs, generation) : undefined
     return {
       active,
       incompatibleJobs,
+      ...(completedJobs ? { completedJobs } : {}),
       scheduleDigest: digest(schedules, bound),
       ...(retainedMusic ? {
         baselineWithoutMusic: digest(schedules.filter(s => s !== music), bound.filter(b => b !== binding)),

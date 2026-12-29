@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { spawnSync } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import {
   cpSync,
@@ -271,9 +272,61 @@ for (const [hostDir, oldVersion, digest] of [
     }
     const baseline=()=>['plugins/registry.sqlite','plugins/upgrade-v2.json','token'].map(p=>sum(join(home,p)))
     const original=baseline()
+    const bound = oldVersion === '2.3.1'
+    const job = bound ? invoke(resolve('tests/fixtures/upgrade-job.ts'), oldVersion) : undefined
+    const jobs = () => new DatabaseSync(join(home, 'astra.db'))
+    const jobStamp = () => {
+      const db = jobs()
+      try {
+        return hash(JSON.stringify(['jobs', 'job_items'].map(table => db.prepare('select * from '+table).all())))
+      } finally { db.close() }
+    }
+    const saved = bound && jobStamp()
+    const mutate = (sql: string) => {
+      const db = jobs()
+      try { assert.equal(db.prepare(sql).run(job.id).changes, 1) } finally { db.close() }
+    }
     run(['--dry-run'],'UPGRADE_BLOCKED')
+    if (bound) {
+      const preview = () => run(['--updated-plugins', '--dry-run'])
+      const plan = preview()
+      assert.equal(plan.completedJobs, 1)
+      assert.ok(!JSON.stringify(plan).includes(job.id))
+      const db = jobs()
+      const { meta } = db.prepare('select meta from jobs where id=?').get(job.id) as { meta: string }
+      db.close()
+      const setMeta = (value: string) => {
+        const d = jobs()
+        try { d.prepare('update jobs set meta=? where id=?').run(value, job.id) } finally { d.close() }
+      }
+      const raw = JSON.parse(meta)
+      const changed = (values: object) => ({...raw, _astra: {...raw._astra, ...values}})
+      for (const invalid of [
+        { ...raw, _abandoned: true }, { ...raw, _executionNode: 'other' }, changed({ generation: 100 }),
+        changed({ digest: '0'.repeat(64) }), changed({ coreRelease: '2.3.0' }), changed({ payloadVersion: 2 }),
+        changed({ command: 'music _worker' }), changed({principal: {...raw._astra.principal, tokenId: 'other'}}),
+      ]) {
+        setMeta(JSON.stringify(invalid))
+        run(['--updated-plugins', '--dry-run'], 'UPGRADE_BLOCKED')
+      }
+      setMeta(JSON.stringify({ ...raw, output: 'changed' }))
+      run(['--updated-plugins', '--accept-plan', plan.planDigest], 'UPGRADE_STALE')
+      setMeta(meta)
+      mutate("update job_items set status='failed' where job_id=?")
+      run(['--updated-plugins', '--dry-run'], 'UPGRADE_BLOCKED')
+      mutate("update job_items set status='downloaded' where job_id=?")
+      mutate("update jobs set status='partial' where id=?")
+      run(['--updated-plugins', '--dry-run'], 'UPGRADE_BLOCKED')
+      mutate("update jobs set status='done' where id=?")
+      assert.equal(jobStamp(), saved)
+    }
     for(const [flag,expected] of [['','2.4.0'],['--rollback',oldVersion],['--resume','2.4.0']] as const){
       const args=flag?['--updated-plugins',flag]:['--updated-plugins']
+      if (bound && flag) {
+        mutate("update jobs set title='changed' where id=?")
+        run([...args, '--dry-run'], 'UPGRADE_BLOCKED')
+        mutate("update jobs set title='fixture-private' where id=?")
+      }
       const plan=run([...args,'--dry-run'])
       assert.equal(plan.packages.length,30)
       assert.equal(run([...args,'--accept-plan',plan.planDigest]).active,expected)
@@ -282,6 +335,7 @@ for (const [hostDir, oldVersion, digest] of [
       assert.equal(health.items.length,30)
       assert.ok(health.healthy)
       assert.deepEqual(baseline(),original)
+      if (bound) assert.equal(jobStamp(), saved)
     }
   })
 }

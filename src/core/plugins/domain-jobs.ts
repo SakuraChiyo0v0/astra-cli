@@ -146,7 +146,7 @@ function jobBinding(bundle: Bundle, command: string): JobBinding {
   }
 }
 
-async function preflight(job: jobs.JobView, version?: string) {
+export async function preflight(job: Pick<jobs.JobView, 'domain' | 'owner' | 'meta'>, version?: string) {
   const meta = job.meta?._astra as JobBinding | undefined
   if (
     !meta ||

@@ -590,7 +590,11 @@ function upgrade(args, trial) {
   const state = checkup?.migration ?? noActivity
   const ready = Boolean(record && hasRegistry && checkup?.generation > 0)
   if (!rebind) {
-    check(state.incompatibleJobs === 0, 'UPGRADE_BLOCKED')
+    const done = state.completedJobs
+    check(state.incompatibleJobs === 0 || (
+      updated && ready && [host230, host231].includes(previousHost) &&
+      done?.coreRelease === previousHost.version && done.count === state.incompatibleJobs && digest(done.digest)
+    ), 'UPGRADE_BLOCKED')
     if (musicSchedule) {
       // 仅允许新增这一项。其余定义和绑定仍须与首次安装收据完全一致。
       check(digest(state.baselineWithoutMusic) && state.baselineWithoutMusic === record.scheduleDigest &&
@@ -611,6 +615,7 @@ function upgrade(args, trial) {
       prior: previousHost.version, setupDigest, receipt: fingerprint(receiptData),
       generation: health.generation, history: proof.historyDigest, packages: pkgStamp(items),
       scheduleDigest: health.migration.scheduleDigest, musicSchedule,
+      ...(health.migration.completedJobs ? { completedJobs: health.migration.completedJobs } : {}),
     })
     if (rollback || resume || stat(binding))
       check(stat(binding) && bytes(binding, 4096).equals(Buffer.from(seal)), 'UPGRADE_BLOCKED')
@@ -678,6 +683,7 @@ function upgrade(args, trial) {
     sharedHome: Boolean(shared),
     prepareOnly: readOnly,
     ...(updated ? { pluginGeneration: checkup.generation, pluginIndex: checkup.updates.latestIndex } : {}),
+    ...(updated && state.completedJobs ? { completedJobs: state.completedJobs.count } : {}),
     ...(musicSchedule ? { musicSchedule: { intervalMin: state.musicInterval, enabled: state.musicEnabled } } : {}),
     prior: canSwitch ? fallback.version : null,
     enabledSchedules: count,

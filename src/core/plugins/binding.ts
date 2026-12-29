@@ -80,7 +80,7 @@ export async function checkAccess(bundle: Bundle, command: string, job?: JobBind
 }
 
 // 旧任务不能切到新处理器，也不能因 owner 能看到其他人的任务就借用其身份。
-export async function preflight(job: JobView, version?: string) {
+export async function preflight(job: Pick<JobView, 'domain' | 'owner' | 'meta'>, version?: string) {
   const meta = job.meta?._astra as JobBinding | undefined
   if (
     !meta ||

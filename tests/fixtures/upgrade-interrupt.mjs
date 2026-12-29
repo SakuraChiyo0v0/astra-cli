@@ -2,9 +2,10 @@
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
+import cliPackage from '../../package.json' with { type: 'json' }
 
 const target = process.argv[process.argv.indexOf('--target') + 1]
-const dest = join(target, 'releases', '2.3.1')
+const dest = join(target, 'releases', cliPackage.version)
 const rename = fs.renameSync
 let attempts = 0
 fs.renameSync = (from, to) => {
