@@ -27,8 +27,14 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const version = '2.0.0',
+const version = '2.1.0',
   prior = '0.93.0'
+// 已签发的 2.0.0 主程序。原始迁移收据保留，回退只切入口。
+const previousHost = {
+  version: '2.0.0',
+  stub: '5b0b438063163f01d05eb4882d56f182160d8d579cb527afaecd483216c9fa48',
+  tree: '4220e418d59a4c5106f3bbbeb244847794d016177ac905c5bae0de886b640420',
+}
 const trustedPrior = {
   stub: '2e069ba45f75c11677448bb7e7f660914cd03b6966420a938cb590a3942ce2db',
   tree: '987b33996d3a1f57e036f935b0c155f4c2a398da67ec833872a1e59c7c1a4ea8',
@@ -411,9 +417,17 @@ function upgrade(args, trial) {
   const before = stat(launcher) ? hash(bytes(launcher, 16384)) : null
   const old = before === trustedPrior.stub,
     active = before === doc.stubSha256
-  check(!before || old || active, 'UPGRADE_INELIGIBLE')
   const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
+  const fromV2 = record?.version === previousHost.version
+  const previous = before === previousHost.stub
+  if (fromV2) {
+    check(record.ready === true && (previous || active), 'UPGRADE_INELIGIBLE')
+    tree(release(target, previousHost.version), previousHost.tree)
+  } else check(!before || old || active, 'UPGRADE_INELIGIBLE')
   const legacy = old || Boolean(record?.legacy)
+  const canSwitch = legacy || fromV2
+  const fallback = fromV2 ? previousHost : { ...trustedPrior, version: prior }
+  const savedEntry = fromV2 ? join(plugins, 'entry-2.0.0.mjs') : priorBackup
   const preset = opts.preset ?? record?.preset ?? (legacy ? 'full' : 'core')
   const policy = opts['service-read'] ?? record?.policy ?? 'deny'
   const full = preset === 'full'
@@ -425,7 +439,7 @@ function upgrade(args, trial) {
       ? 'rollback'
       : resume
         ? 'resume'
-        : legacy
+        : canSwitch
           ? 'upgrade'
           : 'install'
   const settings = {
@@ -439,10 +453,13 @@ function upgrade(args, trial) {
     index: doc.plugins.indexSha256,
   }
   const setupDigest = fingerprint(settings)
+  const expectedSetup = fromV2
+    ? fingerprint({ ...settings, version: previousHost.version, coreTree: previousHost.tree })
+    : setupDigest
   if (record)
     check(
-      record.setup === setupDigest &&
-        record.version === version &&
+      record.setup === expectedSetup &&
+        record.version === (fromV2 ? previousHost.version : version) &&
         record.preset === preset &&
         record.policy === policy &&
         record.legacy === legacy,
@@ -452,13 +469,13 @@ function upgrade(args, trial) {
   check(!legacy || full, 'UPGRADE_INELIGIBLE')
   check(full || policy === 'deny', 'INVALID_INPUT')
   check(!active || ((rollback || rebind) && record), 'UPGRADE_INELIGIBLE')
-  if (rollback) check(legacy && active && record?.ready, 'UPGRADE_INELIGIBLE')
-  if (resume) check(legacy && old && record?.ready, 'UPGRADE_INELIGIBLE')
+  if (rollback) check(canSwitch && active && record?.ready, 'UPGRADE_INELIGIBLE')
+  if (resume) check(canSwitch && (old || previous) && record?.ready, 'UPGRADE_INELIGIBLE')
   if (rebind) check(active && record?.ready && shared, 'UPGRADE_INELIGIBLE')
   if (!rollback && !resume && !rebind)
-    check(!record?.ready || (!before && !legacy) || (old && prepare), 'UPGRADE_INELIGIBLE')
+    check(!record?.ready || (!before && !legacy) || (old && prepare) || previous, 'UPGRADE_INELIGIBLE')
   if (!record) check(isEmpty(plugins), 'UPGRADE_INELIGIBLE')
-  if (legacy || active) check(stat(token)?.isFile() && stat(token).size > 0, 'UPGRADE_INELIGIBLE')
+  if (canSwitch || active) check(stat(token)?.isFile() && stat(token).size > 0, 'UPGRADE_INELIGIBLE')
   if (stat(token)) check(stat(token).isFile(), 'UPGRADE_PATH')
   const sharedId = stat(instance) ? bytes(instance, 80).toString('utf8').trim() : nodeID
   const boundNode = stat(executor) ? bytes(executor, 80).toString('utf8').trim() : null
@@ -478,7 +495,7 @@ function upgrade(args, trial) {
   safeDir(dest)
   if (stat(dest)) tree(dest, doc.coreTree)
   if (prepare || active || resume || rebind) check(dirExists(dest), 'UPGRADE_INELIGIBLE')
-  if (prepare) check(legacy, 'UPGRADE_INELIGIBLE')
+  if (prepare) check(canSwitch, 'UPGRADE_INELIGIBLE')
   let oldStub
   if (legacy) {
     const priorFiles = tree(release(target, prior), trustedPrior.tree)
@@ -490,6 +507,10 @@ function upgrade(args, trial) {
       copyVersion(priorFiles, release(trial, prior), trustedPrior.tree)
       copyVersion(next, release(trial), doc.coreTree)
     }
+  }
+  if (fromV2) {
+    oldStub = bytes(previous ? launcher : savedEntry, 4096)
+    check(hash(oldStub) === previousHost.stub)
   }
   const probe = dirExists(dest) ? program(target) : legacy ? program(trial) : program(source)
   const hasRegistry = stat(join(plugins, 'registry.sqlite'))
@@ -540,6 +561,7 @@ function upgrade(args, trial) {
   const ownerFile = policyStamp ? [String(policyStamp.ino), policyStamp.size, policyStamp.mtimeMs] : null
   const snapshot = {
     setupDigest,
+    upgradeScript: doc.assets['upgrade.mjs'],
     action,
     readOnly,
     before,
@@ -560,7 +582,7 @@ function upgrade(args, trial) {
     serviceRead: policy,
     sharedHome: Boolean(shared),
     prepareOnly: readOnly,
-    prior: legacy ? prior : null,
+    prior: canSwitch ? fallback.version : null,
     enabledSchedules: count,
     planDigest,
     ...preview,
@@ -580,6 +602,7 @@ function upgrade(args, trial) {
     const unchanged = () => {
       check((stat(launcher) ? hash(bytes(launcher, 16384)) : null) === before, 'UPGRADE_STALE')
       if (legacy) tree(release(target, prior), trustedPrior.tree)
+      if (fromV2) tree(release(target, previousHost.version), previousHost.tree)
       if (stat(dest)) tree(dest, doc.coreTree)
     }
     unchanged()
@@ -600,7 +623,7 @@ function upgrade(args, trial) {
     if (!record) write(receipt, JSON.stringify(planned))
     if (!prepare) copyVersion(next, dest, doc.coreTree)
     const exe = program(target)
-    if (legacy) once(priorBackup, oldStub)
+    if (canSwitch) once(savedEntry, oldStub)
     if (shared && !rebind) {
       once(instance, sharedId)
       once(executor, currentNode)
@@ -640,8 +663,8 @@ function upgrade(args, trial) {
       preset,
       sharedHome: Boolean(shared),
       prepareOnly: readOnly,
-      active: prepare ? (old ? prior : version) : rollback ? prior : version,
-      ...(prepare && !rebind ? { activateSha256: rollback ? trustedPrior.stub : doc.stubSha256 } : {}),
+      active: prepare ? (old || previous ? fallback.version : version) : rollback ? fallback.version : version,
+      ...(prepare && !rebind ? { activateSha256: rollback ? fallback.stub : doc.stubSha256 } : {}),
       packages: locked.length,
       retained: health.retained?.count ?? 0,
       enabledSchedules: count,

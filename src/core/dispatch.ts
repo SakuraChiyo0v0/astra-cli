@@ -18,7 +18,7 @@ export function targetOf(c: Command) {
     c.provider?.digest ?? null,
   ])
 }
-type Via = 'mcp' | 'mcp.cli' | 'schedule'
+type Via = 'mcp' | 'mcp.cli' | 'mcp.trusted' | 'schedule'
 export function handoff(command: Command, via: Via, identity?: Pick<Identity, 'id' | 'tokenId'>) {
   return JSON.stringify({ target: targetOf(command), via, id: identity?.id, tokenId: identity?.tokenId })
 }
@@ -29,7 +29,7 @@ export function checkHandoff(raw: string, command: Command, identity: Identity):
     (expected.id !== undefined && expected.id !== identity.id) ||
     (expected.tokenId !== undefined && expected.tokenId !== identity.tokenId) ||
     command.hidden ||
-    !['mcp', 'mcp.cli', 'schedule'].includes(expected.via)
+    !['mcp', 'mcp.cli', 'mcp.trusted', 'schedule'].includes(expected.via)
   )
     throw new AstraError('PLUGIN_STATE_CHANGED', '执行前命令、提供方或主体已变化，请重新发起')
   return expected.via

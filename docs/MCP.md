@@ -8,15 +8,47 @@
 
 服务每次验证身份，取角色与 src/core/mcp-policy.ts 的交集，子进程再用调用者令牌走一遍 CLI 的路由和鉴权。默认受限模式按命令和参数清单开放。单独授予 assets.read-owner 才允许 service 通过 lib stats、lib find、lib where 读本机 owner 的资产，不含其他主体私有记录。任务仍按发起人隔离。
 
+## 选择权限
+
+| 身份 | 启用条件 | 插件范围 |
+| --- | --- | --- |
+| 普通 bot | CLI 令牌、`bot.read`、逐条授权、包的只读审批 | 只限公开查询清单，不接入 MCP，不含个人历史、收藏和订阅 |
+| 受限 service | MCP 服务名单、逐条授权、包的只读审批 | 按受限目录和参数清单查询 |
+| CLI service | 另有 `mcp.cli` | 扩展命令目录，插件仍按审批范围只读 |
+| 可信 service | 同时具有 `mcp.cli`、`mcp.trusted` 和精确业务权限 | 可执行正式签名插件支持的前台业务，包括带写参数的操作 |
+| 本机 owner | 本机文件令牌 | 包管理、身份变更和业务操作。后台任务还须在绑定的执行节点运行 |
+
+账号名不决定权限。现有 `mcp.cli` 不会自动获得可信权限。各角色取并集，单独的开关会对该账号已有的**所有精确授权**生效。身份签发、角色变更和主体增删只允许本机 owner，首次初始化仍可在本机运行 `astra auth owner-token`。
+
 ## CLI 模式
 
 为可信 service 单独建立一个角色，显式授予 `mcp.cli` 和需要的精确命令 scope。只有字面值 `mcp.cli` 才启用 CLI 模式。它本身不给任何业务权限，通配符也不能代替这个开关。每次请求重新计算可见范围。CLI 模式会放宽受限目录与参数清单，保留命令路由、主体身份、本机限制和写参数检查。通配符可能开放敏感的核心管理能力，应只授权用到的命令。避免在聊天、日志或持久化配置中输入凭据。
 
-隐藏 worker、兼容别名、`mcp serve` 和标记为 `localOnly` 的命令不属于 RPC 目录。插件管理、外部 CLI 适配器和只允许本机处理的旧任务都不能由服务调用。插件拒绝 `--download`、`--out`、`--notify`、`--force`、`--apply`、`--save`、`--upload` 和 `--sync` 等写参数。使用 `astra_help` 查看可用参数，`astra_run` 不接受 `--help` 或 `-h`。
+隐藏 worker、兼容别名、`mcp serve` 和标记为 `localOnly` 的命令不属于 RPC 目录。插件管理、外部 CLI 适配器和只允许本机处理的旧任务都不能由服务调用。普通模式的插件拒绝 `--download`、`--out`、`--notify`、`--force`、`--apply`、`--save`、`--upload` 和 `--sync` 等写参数。使用 `astra_help` 查看可用参数，`astra_run` 不接受 `--help` 或 `-h`。
 
 部署时先创建未绑定的角色，核对 scope 后用 `astra auth principal grant <service-name> <role>` 单独绑定。保留之前的受限角色。撤回用 `astra auth principal grant <service-name> <role> --remove`，随后复核命令列表。撤回不终止已执行的任务。
 
-## 2.0 插件查询审批
+## 可信服务授权与撤回
+
+仅向受控设备分配可信角色。先用 `node scripts/mcp-scopes.mjs <service-name> <入口文件>` 检查同版本的实例。对于已有 CLI 模式的账号，`trustedPreview.added` 列出只追加可信开关后新开放的命令，`expanded` 列出已可见、将改用完整业务参数的插件命令。预览不修改授权。
+
+以下是给一个已在 MCP 名单中、没有其他角色的测试服务 `desktop-reader` 分配权限的例子。使用本机 owner 执行，按需调整业务清单。
+
+```sh
+astra auth role add desktop-business
+astra auth role grant desktop-business mcp.cli mcp.trusted music.get bili.get steam.library lol.stats douyin.sync
+astra auth principal grant desktop-reader desktop-business
+```
+
+撤回整个角色用 `astra auth principal grant desktop-reader desktop-business --remove`。只收回该角色的可信开关用 `astra auth role revoke desktop-business mcp.trusted`，这会影响共享该角色的所有账号。复核其他角色是否仍有同一个开关。下一次请求会重新计算权限，已发现的命令在子进程执行前还会复查模式、命令来源及授权。撤回不会撤销已发生的写入。
+
+- 可信业务权限由本机 owner 通过角色单独授予，与 `--service-read` 的只读审批分开。关闭只读共享不能撤回可信授权。可信权限跟随命令名，升级后对满足条件的正式签名版本继续有效。更新前应核对命令行为和依赖。
+- 开发包与早期预览包不参与可信委托。只接受已校验来源、版本和依赖的正式包。停用、撤销及版本不兼容检查继续生效。通配符不能代替插件精确授权。直接传入服务令牌执行普通 CLI 也不会进入可信模式。
+- 单曲或单视频下载与后台批处理不同。需要本机 owner 建单、恢复或运行后台进程的路径仍受原限制，包括通过 `music get` 传入整张专辑。GitHub 沿用公开查询规则。管理令牌、登录凭据和插件的操作留给本机。
+- 核心命令另行授权。不要把数据库写入、任意 SQL 或广泛通配权限授予普通客户端。需要完全隔离的客户端应使用不同账号。
+- 离线验证可在构建后执行 `node scripts/verify-mcp-trusted.mjs <已验签完整包的插件目录>`。脚本使用临时数据库、真实插件、进程内 MCP 传输和 CLI 子进程，结束时清理测试实例。
+
+## 普通模式的插件查询审批
 
 启用插件后，本机 owner 还要单独批准具体包及其依赖。只有宿主已审核的查询才可共享。服务角色必须持有完整的命令 scope，`*`、`bili.*` 和 `mcp.cli` 都不能代替它。插件审批作用于本实例，请同时核对其他 service 的已有角色。
 
@@ -45,7 +77,7 @@ astra plugin install bili --service-read allow --accept-plan "本次预览返回
 
 使用与目标发行版同版本的源码目录和已安装的 npm 依赖，在服务对应的实例环境运行 `node scripts/mcp-scopes.mjs <service-name> [入口文件]`。默认读取 `dist/astra.mjs`，也接受可信的版本目录内的 `astra.mjs`。使用现有本机 owner 文件令牌，请勿设置 `ASTRA_TOKEN`。确认 `ASTRA_HOME`、数据库与插件存储和服务相同。脚本只读数据库和命令清单，不运行插件、不改授权、不更新令牌使用时间。
 
-- `mode` 标识受限或 CLI 模式。`allowlist` 使用本次环境里的 `ASTRA_MCP_PRINCIPAL` 做逗号分隔的精确匹配。若为 `excluded`，`visible` 为空。未提供名单时返回 `unknown`，`visible` 仅表示角色和插件策略允许的目录。
+- `mode` 标识受限、CLI 或可信模式。`allowlist` 使用本次环境里的 `ASTRA_MCP_PRINCIPAL` 做逗号分隔的精确匹配。若为 `excluded`，`visible` 为空。未提供名单时返回 `unknown`，`visible` 仅表示角色和插件策略允许的目录。
 - `visible` 列出可发现的命令。`missing` 只列当前模式下可以授权但缺少权限的命令，不能直接拿去批量授权。
 - `excluded` 按原因列出本机限制 `localOnly`、未批准 `approvalRequired`、模式限制 `restrictedMode`、缺精确权限 `exactGrantRequired`、缺普通权限 `missingGrant`、服务未列入名单 `serviceNotListed` 和已授权但当前不存在的命令 `notPresent`。结合 `plugins.disabled` 与 `plugins.blocked` 排查停用或损坏。
 

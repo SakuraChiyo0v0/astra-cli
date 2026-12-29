@@ -35,7 +35,7 @@ $plan.data | ConvertTo-Json -Depth 10
 在独立测试实例中可安装 `beatsaver@1.1.0`，再执行 `plugin update beatsaver` 和 `plugin rollback beatsaver --to 1.1.0`。每步可先预览并附上相同参数确认。回退只使用已经验证且仍在本地的历史版本，之前失效的服务批准不会因回退恢复。
 ## 十个本机管理入口
 
-所有管理入口只接受本机文件来源的 owner。即使获得远端通配授权，也不能经 MCP 发现或执行这些管理动作。业务包默认本地运行，单独批准的只读查询还需服务主体逐条授权。
+所有管理入口只接受本机文件来源的 owner。即使获得远端通配授权，也不能经 MCP 发现或执行这些管理动作。业务包默认本地运行，单独批准的只读查询还需服务主体逐条授权。可信服务的前台业务授权独立于只读共享，详见 [MCP 分级授权](MCP.md#选择权限)。
 
 | `plugin` 子命令 | 说明 |
 |---|---|
@@ -77,7 +77,7 @@ node $bin bili info BV17x411w7KC
 | 旧任务 | 已有 0.93.0 的部署请用签名升级器。运行中或排队任务阻止切换，原版休眠任务保留原绑定。用 `job legacy <ID>` 预检，不会自动运行 |
 | 移除与重装 | 先用 `plugin remove bili --dry-run` 检查任务，再移除主包和未被依赖的库。保留业务数据、会话与历史版本，同版本只可重装相同摘要 |
 
-服务读取默认关闭。确需共享时，本机 owner 在 `plugin install bili --service-read allow --dry-run` 核对范围，用相同参数把 `--dry-run` 换为 `--accept-plan <摘要>`。仍须给服务主体逐项授予 `bili.info`、`bili.search`、`bili.history.stats` 或 `bili.history.search`。后两项会读取当前 B 站账号的个人历史。公开查询不带登录会话。`mcp.cli` 和 `bili.*` 均不代替精确授权。用 `--service-read deny` 撤销插件共享。主包或依赖发生版本变更后需重新审批，回退不会恢复之前的批准。
+服务读取默认关闭。确需共享时，本机 owner 在 `plugin install bili --service-read allow --dry-run` 核对范围，用相同参数把 `--dry-run` 换为 `--accept-plan <摘要>`。仍须给服务主体逐项授予 `bili.info`、`bili.search`、`bili.history.stats` 或 `bili.history.search`。后两项会读取当前 B 站账号的个人历史。公开查询不带登录会话。`mcp.cli` 和 `bili.*` 均不代替精确授权。用 `--service-read deny` 撤销普通只读共享。可信模式另行撤回对应角色或命令权限。主包或依赖发生版本变更后需重新审批，回退不会恢复之前的批准。
 
 `backup` 的回执记录插件代、包摘要、配置与文件摘要。SQLite 的 `backup restore` 只在同一实例、收据和业务表结构匹配时恢复业务表，保留恢复前副本和当前的授权、插件、会话、任务、订阅、调度及审计记录。不要在任务执行中恢复。PostgreSQL 的业务库需由数据库工具另行备份与恢复。更多验证及回退限制见 [P4 实施记录](归档/2026-12-28%20Astra%20插件化%20P4.md)。
 

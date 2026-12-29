@@ -445,7 +445,19 @@ export function auditGrants(
 } {
   const visible = commands.filter((c) => !c.hidden).map((c) => scopeOf(c.name))
   const uncovered = visible.filter((scope) => !grants.some((g) => matchScope(g.pattern, scope)))
-  const unknownGrants = grants.filter((g) => g.pattern !== '*' && g.pattern !== 'assets.read-owner' && g.pattern !== 'mcp.cli' && !visible.some((scope) => matchScope(g.pattern, scope)))
+  const special = new Set(['*', 'assets.read-owner', 'mcp.cli', 'mcp.trusted', 'bot.read'])
+  const unknownGrants = grants.filter(g => !special.has(g.pattern) && !visible.some(scope => matchScope(g.pattern, scope)))
   return { uncovered, unknownGrants, totalCommands: visible.length, totalGrants: grants.length }
 }
 
+/** 服务不能修改自己的角色或签发其他身份。保留本机首次初始化入口。 */
+export function identityAdmin(name: string) {
+  return name.startsWith('auth ') && ![
+    'auth whoami', 'auth status', 'auth doctor', 'auth token list', 'auth principal list',
+    'auth principal roles', 'auth role list', 'auth role grants',
+  ].includes(name)
+}
+
+export function trustedMode(grants: string[]) {
+  return grants.includes('mcp.cli') && grants.includes('mcp.trusted')
+}

@@ -18,6 +18,27 @@ export function publicReads(id:string,info:PackageInfo|undefined) {
     .map(c=>[id,...c.path].join(' ')).filter(name=>allowed.includes(name))
 }
 
+// 交互式服务不能接管任务执行节点。部分命令（如 music get）只有单项操作可远程完成。
+const nodeOnly = new Set([
+  'bili bulk', 'bili space', 'bili later', 'bili history', 'bili subscribe run', 'bili job cancel',
+  'music batch', 'music daily', 'music liked', 'music upgrade', 'music cloud sync', 'music subscribe run',
+  'novel get', 'novel index', 'novel subscribe run', 'comic get', 'jm get', 'jm subscribe run',
+  'steam up', 'steam down', 'steam status',
+])
+const adminOnly = new Set([
+  'music source add', 'music source remove', 'music source enable', 'music source disable',
+  'device add', 'device remove', 'llm provider add', 'llm provider remove', 'mail code', 'mail default',
+])
+
+export function trustedEligible(name: string, pin: Installed) {
+  // stable-3 是首个正式发行批次，旧预览包和本地包均不参与可信委托。
+  if (!pin.signedAtSequence || pin.signedAtSequence < 3) return false
+  if (/^\S+ (login|logout|auth|auth-url|cookie|token)( |$)/.test(name)) return false
+  if (name.startsWith('github ')) return false // 仍按原来的 GitHub 公开查询策略
+  if (name.startsWith('steam idle ') || name.endsWith(' job resume')) return false
+  return !adminOnly.has(name) && !nodeOnly.has(name)
+}
+
 type Metadata = Map<string,PackageInfo>
 export function approvalFor(id:string,pins:Installed[],metadata:Metadata) {
   const reads=publicReads(id,metadata.get(id))
