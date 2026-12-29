@@ -6,6 +6,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readlinkSync,
   rmSync,
   symlinkSync,
@@ -72,14 +73,35 @@ function mount(executor = other) {
   writeFileSync(node, executor)
 }
 
+test('Linux 复用命名空间号时，同名容器重建或宿主重启也不能继承执行权', () => {
+  const stat = (start: string) => '1 (init ) worker) S ' + '0 '.repeat(18) + start + ' 50000 900'
+  const namespace = 'pid:[123456]'
+  const boot = 'f1234567-1234-4567-8123-456789012345'
+  const scope = paths.linuxProcessScope(namespace, boot, stat('700'))
+  assert.deepEqual(scope, [namespace, boot, '700'])
+  assert.deepEqual(scope, paths.linuxProcessScope(namespace, boot + '\n', stat('700')))
+  assert.notDeepEqual(scope, paths.linuxProcessScope(namespace, boot, stat('701')))
+  assert.notDeepEqual(scope, paths.linuxProcessScope(namespace, boot.replace(/^f/, 'a'), stat('700')))
+  assert.notDeepEqual(scope, paths.linuxProcessScope('pid:[987654]', boot, stat('700')))
+  for (const bad of ['1 () S', '2 (init) S ' + '0 '.repeat(22), stat('invalid')])
+    assert.throws(() => paths.linuxProcessScope(namespace, boot, bad))
+  assert.throws(() => paths.linuxProcessScope(namespace, '', stat('700')))
+  assert.throws(() => paths.linuxProcessScope('', boot, stat('700')))
+})
+
 test('无标记兼容原机身份，显式迁移后共享逻辑 ID 与进程节点互不替换', () => {
   const original = digest([hostname(), process.platform === 'win32' ? home.toLowerCase() : home])
   assert.equal(paths.instanceId(), original)
   assert.equal(paths.hostInstanceId(), original)
-  assert.equal(
-    paths.executionNodeId(),
-    digest([original, process.platform === 'linux' ? readlinkSync('/proc/self/ns/pid') : '']),
-  )
+  const scope =
+    process.platform === 'linux'
+      ? [
+          readlinkSync('/proc/self/ns/pid'),
+          readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(),
+          readFileSync('/proc/1/stat', 'utf8').split(') ').at(-1)!.split(' ')[19],
+        ]
+      : ''
+  assert.equal(paths.executionNodeId(), digest([original, scope]))
   assert.equal(paths.isExecutionNode(), true)
   assert.ok(!existsSync(instance) && !existsSync(node))
   mount()

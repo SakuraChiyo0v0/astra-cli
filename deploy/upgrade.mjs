@@ -362,6 +362,27 @@ function summary(plan) {
 }
 const pkgStamp = (items) =>
   fingerprint(items.map((p) => [p.id, p.version, p.sha256, p.enabled]).sort((a, b) => (a[0] < b[0] ? -1 : 1)))
+// 与宿主 executionNodeId 使用相同的三项 Linux 标识。命名空间编号可能被复用。
+function processScope() {
+  if (process.platform !== 'linux') return ''
+  const namespace = readlinkSync('/proc/self/ns/pid')
+  const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
+  const stat = readFileSync('/proc/1/stat', 'utf8')
+  const last = stat.lastIndexOf(')')
+  const start = stat
+    .slice(last + 1)
+    .trim()
+    .split(/\s+/)[19]
+  check(
+    /^pid:\[\d+\]$/.test(namespace) &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(boot) &&
+      stat.startsWith('1 (') &&
+      last >= 3 &&
+      /^\d+$/.test(start),
+    'UPGRADE_BLOCKED',
+  )
+  return [namespace, boot, start]
+}
 function upgrade(args, trial) {
   const opts = parseOptions(args)
   const { rollback, resume, 'rebind-node': rebind, 'prepare-only': prepare, 'shared-home': shared } = opts
@@ -384,7 +405,7 @@ function upgrade(args, trial) {
   const instance = join(plugins, 'instance-id'),
     executor = join(plugins, 'execution-node')
   const nodeID = fingerprint([hostname(), dataPath(home)])
-  const currentNode = fingerprint([nodeID, process.platform === 'linux' ? readlinkSync('/proc/self/ns/pid') : ''])
+  const currentNode = fingerprint([nodeID, processScope()])
   const targetKey = fingerprint([dataPath(target), dataPath(home)])
   const launcher = entry(target)
   const before = stat(launcher) ? hash(bytes(launcher, 16384)) : null

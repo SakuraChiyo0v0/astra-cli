@@ -9,6 +9,7 @@ import {
   existsSync,
   rmSync,
   readlinkSync,
+  readFileSync,
   renameSync,
 } from 'node:fs'
 import { once } from 'node:events'
@@ -98,8 +99,15 @@ mkdirSync(home)
 writeFileSync(join(root, 'test'), '1')
 const hash = (x) => createHash('sha256').update(JSON.stringify(x)).digest('hex')
 const original = (name) => hash([name, process.platform === 'win32' ? home.toLowerCase() : home])
-const executor = (name) =>
-  hash([original(name), process.platform === 'linux' ? readlinkSync('/proc/self/ns/pid') : ''])
+const processScope =
+  process.platform === 'linux'
+    ? [
+        readlinkSync('/proc/self/ns/pid'),
+        readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(),
+        readFileSync('/proc/1/stat', 'utf8').split(') ').at(-1).split(' ')[19],
+      ]
+    : ''
+const executor = (name) => hash([original(name), processScope])
 const a = 'a-local',
   b = 'b-local'
 const plugins = join(home, 'plugins')

@@ -85,11 +85,38 @@ export function instanceId() {
 }
 
 /** 只有同一个执行节点才能解释 PID。Linux 的同名容器也可能拥有不同的 PID 命名空间。 */
+// 旧容器退出后，Linux 可以立即复用同一 PID 命名空间编号。
+// 第 22 列是 PID 1 自本次引导以来的启动时刻。进程名允许包含空格和右括号。
+export function linuxProcessScope(namespace: string, boot: string, stat: string) {
+  const last = stat.lastIndexOf(')')
+  const start = stat
+    .slice(last + 1)
+    .trim()
+    .split(/\s+/)[19]
+  if (
+    !/^pid:\[\d+\]$/.test(namespace) ||
+    !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(boot.trim()) ||
+    !stat.startsWith('1 (') ||
+    last < 3 ||
+    !start ||
+    !/^\d+$/.test(start)
+  )
+    invalidInstance()
+  return [namespace, boot.trim(), start]
+}
+
 export function executionNodeId() {
   try {
-    const namespace = process.platform === 'linux' ? readlinkSync('/proc/self/ns/pid') : ''
+    const scope =
+      process.platform === 'linux'
+        ? linuxProcessScope(
+            readlinkSync('/proc/self/ns/pid'),
+            readFileSync('/proc/sys/kernel/random/boot_id', 'utf8'),
+            readFileSync('/proc/1/stat', 'utf8'),
+          )
+        : ''
     return createHash('sha256')
-      .update(JSON.stringify([hostInstanceId(), namespace]))
+      .update(JSON.stringify([hostInstanceId(), scope]))
       .digest('hex')
   } catch {
     return invalidInstance()

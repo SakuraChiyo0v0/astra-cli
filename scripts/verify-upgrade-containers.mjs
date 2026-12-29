@@ -193,6 +193,7 @@ export async function verifyContainers(options) {
    const mounts=Object.fromEntries(fs.readFileSync('/proc/self/mountinfo','utf8').trim().split('\\n').map(line=>{const p=line.split(' ');return [p[4],p[5].split(',')[0]]}))
    console.log(JSON.stringify({
     pid:fs.readlinkSync('/proc/self/ns/pid'),host:require('node:os').hostname(),uid:process.getuid(),
+    started:fs.readFileSync('/proc/1/stat','utf8').split(') ').at(-1).split(' ')[19],
     readonly:['/','/app','/release','/media','/proof.json'].every(p=>mounts[p]==='ro')&&mounts['/state']==='rw',
     network:Object.keys(require('node:os').networkInterfaces()).every(name=>name==='lo'),
     media:fs.statSync('/media/silence.flac').size>0
@@ -202,6 +203,7 @@ export async function verifyContainers(options) {
     )
     assert.ok(
       /^pid:\[\d+\]$/.test(status.pid) &&
+        /^\d+$/.test(status.started) &&
         status.host === host &&
         status.uid === uid &&
         status.readonly &&
@@ -253,7 +255,7 @@ export async function verifyContainers(options) {
       assert.ok(applied.prepareOnly && applied.sharedHome && applied.healthy)
       return applied
     }
-    return { id, pid: status.pid, cli, upgrade }
+    return { id, pid: status.pid, started: status.started, cli, upgrade }
   }
   const old = join(root, 'previous.mjs')
   copyFileSync(stub, old)
@@ -305,10 +307,12 @@ export async function verifyContainers(options) {
       binding = sum(executor)
     assert.equal(await snapshot(), original)
     progress('两个真实 PID 命名空间共用只读程序卷和独立状态卷，另一容器无法领取调度或恢复任务')
-    const pid = a.pid
+    const previous = a
     remove(a.id)
     a = start('worker-a')
-    assert.notEqual(a.pid, pid)
+    assert.notEqual(a.id, previous.id)
+    assert.notEqual(a.started, previous.started)
+    progress(a.pid === previous.pid ? '确认 Linux 复用 PID 命名空间号，新入口仍需接管' : '确认重建后首进程和命名空间均已更换')
     blocked(a)
     a.upgrade(['--rebind-node'])
     assert.notEqual(sum(executor), binding)
