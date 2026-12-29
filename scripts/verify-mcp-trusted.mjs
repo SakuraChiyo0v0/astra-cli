@@ -36,7 +36,7 @@ try {
   owner(...install, '--accept-plan', preview.planDigest)
   owner('auth', 'role', 'add', 'desktop')
   const grants = ['mcp.cli', 'mcp.trusted', 'help', 'music.template', 'bili.subscribe.list', 'music.get', 'bili.get',
-    'bili.history.sync', 'steam.library', 'lol.stats', 'music.search', 'auth.role.grant', 'plugin.install']
+    'bili.history.sync', 'steam.library', 'lol.stats', 'music.search', 'auth.role.grant', 'mcp.identity-admin', 'plugin.install']
   owner('auth', 'role', 'grant', 'desktop', ...grants)
   owner('auth', 'principal', 'add', 'frontend', '--kind', 'service')
   owner('auth', 'principal', 'grant', 'frontend', 'desktop')
@@ -59,7 +59,7 @@ try {
   const pool = await Promise.all(commands.map(async c => (await route(c.command.split(' '))).command))
   const visible = permitted(pool, grants)
   assert.deepEqual(visible.map(c => c.name).sort(), [
-    'bili get', 'bili history sync', 'bili subscribe list', 'help', 'lol stats', 'music get', 'music search',
+    'auth role grant', 'bili get', 'bili history sync', 'bili subscribe list', 'help', 'lol stats', 'music get', 'music search',
     'music template', 'steam library',
   ])
   assert.deepEqual(permitted(pool, grants.filter(g => g !== 'mcp.trusted')).map(c => c.name).sort(), ['help', 'music search'])
@@ -81,7 +81,15 @@ try {
     assert.equal((await run('music template', ['--set', '{title}.{ext}'])).data?.status, 'updated')
     assert.equal((await run('bili subscribe list')).ok, true)
     assert.ok((await run('plugin install')).error)
-    assert.ok((await run('auth role grant')).error)
+    const grant = ['chat', 'version']
+    assert.equal(invoke(['auth', 'role', 'grant', ...grant], token).error?.code, 'FORBIDDEN')
+    assert.equal((await run('auth role grant', grant)).ok, true)
+    assert.ok((await run('auth role revoke', grant)).error)
+    owner('auth', 'role', 'revoke', 'desktop', 'mcp.identity-admin')
+    assert.equal((await run('auth role grant', ['chat', 'help'])).error?.code, 'FORBIDDEN')
+    owner('auth', 'role', 'grant', 'desktop', 'mcp.identity-admin')
+    owner('auth', 'role', 'revoke', 'desktop', 'auth.role.grant')
+    assert.equal((await run('auth role grant', ['chat', 'help'])).error?.code, 'FORBIDDEN')
     owner('auth', 'role', 'revoke', 'desktop', 'music.template')
     assert.equal((await run('music template')).error?.code, 'FORBIDDEN')
     owner('auth', 'role', 'revoke', 'desktop', 'mcp.trusted')

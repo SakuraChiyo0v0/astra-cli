@@ -15,7 +15,7 @@ import { serviceCommands, snapshot } from '../src/core/plugins/state.ts'
 import { acceptsService } from '../src/mcp.ts'
 
 const scopes = (commands) => commands.map((c) => scopeOf(c.name)).sort()
-const switches = new Set(['mcp.cli', 'mcp.trusted', 'bot.read', 'assets.read-owner'])
+const switches = new Set(['mcp.cli', 'mcp.trusted', 'mcp.identity-admin', 'bot.read', 'assets.read-owner'])
 
 export function diagnose(pool, grants, { reviewed = new Set(), allowlist = 'unknown' } = {}) {
   const commands = pool.filter((c) => !c.hidden)
@@ -35,7 +35,7 @@ export function diagnose(pool, grants, { reviewed = new Set(), allowlist = 'unkn
   }
   // 只模拟增加 mcp.trusted 一个开关，不合成新业务权限。
   const trustedPreview = cliMode(grants) && !trustedMode(grants) && allowlist !== 'excluded'
-    ? permitted(commands, [...grants, 'mcp.trusted']).filter(c => c.provider?.trustedEligible)
+    ? permitted(commands, [...grants, 'mcp.trusted']).filter(c => c.provider?.trustedEligible || identityAdmin(c.name))
     : []
   const visible = []
   for (const c of commands) {
@@ -46,7 +46,9 @@ export function diagnose(pool, grants, { reviewed = new Set(), allowlist = 'unkn
     } else if (c.provider?.trustedEligible && trustedMode(grants) && possible.has(c))
       excluded.exactGrantRequired.push(scope)
     else if (c.provider && !c.provider.serviceRead && reviewed.has(scope)) excluded.approvalRequired.push(scope)
-    else if (c.localOnly || identityAdmin(c.name) || c.name === 'mcp serve' || (c.provider && !c.provider.serviceRead))
+    else if (identityAdmin(c.name) && !c.localOnly)
+      (possible.has(c) ? excluded.exactGrantRequired : excluded.restrictedMode).push(scope)
+    else if (c.localOnly || c.name === 'mcp serve' || (c.provider && !c.provider.serviceRead))
       excluded.localOnly.push(scope)
     else if (!possible.has(c)) excluded.restrictedMode.push(scope)
     else if (c.provider || scope.startsWith('github.')) excluded.exactGrantRequired.push(scope)

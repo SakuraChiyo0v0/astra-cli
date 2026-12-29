@@ -23,7 +23,7 @@ import { runDoctor } from './core/doctor.ts'
 import { clearSessions } from './core/sessions.ts'
 import { dbCommands } from './core/db/commands.ts'
 import { libCommands } from './core/db/lib-commands.ts'
-import { identityAdmin, trustedMode, allowedPatterns, authorize, openAuth, resolveToken, scopeOf } from './core/auth.ts'
+import { identityAdmin, delegatedIdentityAdmin, trustedMode, allowedPatterns, authorize, openAuth, resolveToken, scopeOf } from './core/auth.ts'
 import { botQuery, writeOptions } from './core/plugins/readonly.ts'
 import { currentIdentity, readToken, setIdentity, setToken } from './core/identity.ts'
 import { checkHandoff, setRoute } from './core/dispatch.ts'
@@ -66,9 +66,11 @@ const help: Command = {
     const visible = pool.filter(c => {
       if (c.hidden || !c.name.startsWith(prefix)) return false
       if (local) return true
-      if (c.localOnly || identityAdmin(c.name)) return false
-      if (!c.provider) return true
+      if (c.localOnly) return false
       const grants = who.pluginScopes ?? []
+      if (identityAdmin(c.name))
+        return !c.provider && who.kind === 'service' && who.trustedPluginCommand === 'help' && delegatedIdentityAdmin(c.name, grants)
+      if (!c.provider) return true
       if (!grants.includes(scopeOf(c.name))) return false
       if (who.kind === 'bot') return c.provider.serviceRead && botQuery(c.name, grants)
       return who.kind === 'service' && (c.provider.serviceRead ||
@@ -639,8 +641,7 @@ export async function main(): Promise<number> {
         setToken(bearer.token)
         delete process.env.ASTRA_TOKEN
         const scope = scopeOf(routed.command.name)
-        if (identityAdmin(routed.command.name) && (principal.kind !== 'owner' || bearer.source !== 'file'))
-          throw new AstraError('FORBIDDEN', '身份管理只允许本机 owner 执行', { exitCode: 3 })
+        let viaTrustedMcp = false
         let delegated = false
         if (process.env.ASTRA_EXPECT_COMMAND) {
           const via = checkHandoff(process.env.ASTRA_EXPECT_COMMAND, routed.command, currentIdentity())
@@ -661,11 +662,15 @@ export async function main(): Promise<number> {
               !validateArgs(routed.command, routed.rest, full, trusted)
             )
               throw new AstraError('FORBIDDEN', 'MCP 调用不再获准', { exitCode: 3 })
+            // permitted 已重新核对身份管理开关和精确命令。直接 CLI 和调度不能继承这次委托。
+            viaTrustedMcp = trusted
             delegated = trustedPlugin(routed.command, trusted)
             if (delegated || (trusted && routed.command.name === 'help'))
               setIdentity({ ...currentIdentity(), trustedPluginCommand: routed.command.name })
           }
         }
+        if (identityAdmin(routed.command.name) && !viaTrustedMcp && (principal.kind !== 'owner' || bearer.source !== 'file'))
+          throw new AstraError('FORBIDDEN', '身份管理需要本机 owner 或单独授权的可信 MCP 服务', { exitCode: 3 })
         if (routed.command.provider && !delegated && (principal.kind !== 'owner' || bearer.source !== 'file')) {
           const grants = await allowedPatterns(auth, principal)
           const bot = principal.kind === 'bot' && botQuery(routed.command.name, grants)

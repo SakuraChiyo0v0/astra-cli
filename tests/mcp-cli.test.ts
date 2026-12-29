@@ -35,11 +35,16 @@ test('CLI mode mirrors every public business command and declared option', () =>
   }
   assert.deepEqual(auditGrants(commands, [{ role: 'client', pattern: 'mcp.cli' }]).unknownGrants, [])
 })
-test('identity changes stay local even with exact grants and trusted CLI mode', () => {
+test('identity changes require trusted CLI mode, separate admin opt-in and exact grants', () => {
   for (const name of identityAdmin) {
     const cmd = commands.find(c => c.name === name)!
     assert.ok(cmd)
-    assert.deepEqual(permitted([cmd], ['mcp.cli', 'mcp.trusted', '*', scopeOf(name)]), [])
+    const required = ['mcp.cli', 'mcp.trusted', 'mcp.identity-admin', scopeOf(name)]
+    assert.deepEqual(permitted([cmd], required), [cmd])
+    for (const missing of required)
+      assert.deepEqual(permitted([cmd], [...required.filter(g => g !== missing), '*', 'auth.*', 'mcp.*']), [])
+    assert.deepEqual(permitted([{ ...cmd, localOnly: true }], required), [])
+    assert.deepEqual(permitted([{ ...cmd, name: 'auth future' }], [...required, 'auth.future']), [])
   }
 })
 

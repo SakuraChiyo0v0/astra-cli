@@ -18,7 +18,11 @@
 | 可信 service | 同时具有 `mcp.cli`、`mcp.trusted` 和精确业务权限 | 可执行正式签名插件支持的前台业务，包括带写参数的操作 |
 | 本机 owner | 本机文件令牌 | 包管理、身份变更和业务操作。后台任务还须在绑定的执行节点运行 |
 
-账号名不决定权限。现有 `mcp.cli` 不会自动获得可信权限。各角色取并集，单独的开关会对该账号已有的**所有精确授权**生效。身份签发、角色变更和主体增删只允许本机 owner，首次初始化仍可在本机运行 `astra auth owner-token`。
+账号名不决定权限。现有 `mcp.cli` 不会自动获得可信权限。各角色取并集，单独的开关会对该账号已有的**所有精确授权**生效。首次初始化仍可在本机运行 `astra auth owner-token`。
+
+远程身份管理需要在可信 service 上再授予 `mcp.identity-admin`，并逐条授予所需命令。支持 `auth.owner-token`、`auth.role.add/grant/revoke`、`auth.principal.add/grant/disable/purge`、`auth.token.create/revoke`（斜线分隔的操作分别授权，例如 `auth.role.grant`）。通配符不能替代开关或精确授权。直接使用 service 令牌运行 CLI 不会获得这项委托。
+
+这些命令可改变其他主体权限、签发令牌或轮换本机 owner 令牌。仅授予能完全管理实例的客户端，并核对其已有角色。升级前检查原有的 `auth.*` 精确授权，降级到 2.0.0 前复核角色，因为旧版不检查新开关。
 
 ## CLI 模式
 

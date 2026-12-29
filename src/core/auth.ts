@@ -445,12 +445,12 @@ export function auditGrants(
 } {
   const visible = commands.filter((c) => !c.hidden).map((c) => scopeOf(c.name))
   const uncovered = visible.filter((scope) => !grants.some((g) => matchScope(g.pattern, scope)))
-  const special = new Set(['*', 'assets.read-owner', 'mcp.cli', 'mcp.trusted', 'bot.read'])
+  const special = new Set(['*', 'assets.read-owner', 'mcp.cli', 'mcp.trusted', 'mcp.identity-admin', 'bot.read'])
   const unknownGrants = grants.filter(g => !special.has(g.pattern) && !visible.some(scope => matchScope(g.pattern, scope)))
   return { uncovered, unknownGrants, totalCommands: visible.length, totalGrants: grants.length }
 }
 
-/** 服务不能修改自己的角色或签发其他身份。保留本机首次初始化入口。 */
+/** 未分类的身份操作默认按管理命令处理。 */
 export function identityAdmin(name: string) {
   return name.startsWith('auth ') && ![
     'auth whoami', 'auth status', 'auth doctor', 'auth token list', 'auth principal list',
@@ -460,4 +460,11 @@ export function identityAdmin(name: string) {
 
 export function trustedMode(grants: string[]) {
   return grants.includes('mcp.cli') && grants.includes('mcp.trusted')
+}
+
+export function delegatedIdentityAdmin(name: string, grants: string[]) {
+  return trustedMode(grants) && grants.includes('mcp.identity-admin') && grants.includes(scopeOf(name)) && [
+    'auth owner-token', 'auth role add', 'auth role grant', 'auth role revoke', 'auth principal grant',
+    'auth principal add', 'auth principal disable', 'auth principal purge', 'auth token create', 'auth token revoke',
+  ].includes(name)
 }

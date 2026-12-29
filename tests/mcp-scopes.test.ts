@@ -86,6 +86,18 @@ test('通配符不能代替插件精确授权，也不能批准未授权的包�
   assert.ok(!JSON.stringify(report).includes('_worker'))
 })
 
+test('远程身份管理在预览和实际授权中都需要单独的开关和精确命令', () => {
+  const cmds = [item('auth.role.add'), item('auth.role.grant')]
+  const grants = ['mcp.cli', 'auth.role.add', 'auth.*']
+  assert.deepEqual(diagnose(cmds, grants).trustedPreview.added, [])
+  const admin = [...grants, 'mcp.identity-admin']
+  assert.deepEqual(diagnose(cmds, admin).trustedPreview.added, ['auth.role.add'])
+  const report = diagnose(cmds, [...admin, 'mcp.trusted'])
+  assert.deepEqual(report.visible, ['auth.role.add'])
+  assert.deepEqual(report.excluded.exactGrantRequired, ['auth.role.grant'])
+  assert.deepEqual(report.excluded.notPresent, [])
+})
+
 test('可信预览只使用现有精确权限，区分新增命令和参数放宽', () => {
   const samples = ['music.search', 'music.get', 'music.info'].map(scope => {
     const c = item(scope, scope === 'music.search')

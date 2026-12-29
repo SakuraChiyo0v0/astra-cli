@@ -171,7 +171,7 @@ jobs:
             cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
           ## Astra CLI 2.1.0
 
-          新增 MCP 分级授权和可信权限预览。可信服务按精确授权执行正式插件的前台业务。原有服务不会自动扩权，身份与角色变更改为本机 owner 专用。支持从官方 2.0.0 升级并回退。详见 [授权说明](https://github.com/SakuraChiyo0v0/astra-cli/blob/v2.1.0/docs/MCP.md)。
+          新增 MCP 分级授权和可信权限预览。可信服务按精确授权执行正式插件的前台业务。原有服务不会自动扩权，远程身份与角色变更需要单独的管理开关和精确授权。支持从官方 2.0.0 升级并回退。详见 [授权说明](https://github.com/SakuraChiyo0v0/astra-cli/blob/v2.1.0/docs/MCP.md)。
 
           - 精简包 `astra-cli-v2.1.0.tar.gz` 适用于按需在线安装。
           - 完整包 `astra-cli-v2.1.0-full.tar.gz` 附带 stable-3 签名索引和全部离线插件。

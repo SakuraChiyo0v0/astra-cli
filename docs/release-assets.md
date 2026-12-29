@@ -21,7 +21,7 @@ node scripts/verify-release.mjs ../assets ../assets/release-signature.json
 
 先停止写入并备份，再按下方步骤预览和确认。计划中的 `prior` 应为 `2.0.0`。共享节点沿用 `--shared-home`，只读程序卷先在挂载源预置新版本目录并加 `--prepare-only`。确认后核对 `activateSha256` 再切换入口。回退使用原参数加 `--rollback`，重新启用加 `--resume`。回退前先撤回新授予的权限，避免旧版沿用角色中的其他授权。
 
-可信服务必须另外授予 `mcp.cli`、`mcp.trusted` 和精确命令。检查各角色并集，特别是数据库和文件写入权限。普通服务仍按只读审批访问插件。身份管理仅在本机执行。
+可信服务必须另外授予 `mcp.cli`、`mcp.trusted` 和精确命令。检查各角色并集，特别是数据库和文件写入权限。普通服务仍按只读审批访问插件。远程身份管理还须单独授予 `mcp.identity-admin` 和对应的精确命令，升级前核对令牌签发、角色变更和主体管理权限。
 
 ## 新装或迁移
 

@@ -1,6 +1,6 @@
 import { writeOptions } from './plugins/readonly.ts'
 import { describeCommand, type Command } from './command.ts'
-import { scopeOf, matchScope, identityAdmin, trustedMode } from './auth.ts'
+import { scopeOf, matchScope, identityAdmin, delegatedIdentityAdmin, trustedMode } from './auth.ts'
 
 // Restricted clients keep the original list even if their role has wildcard grants.
 // CLI mode requires a literal opt-in *and* the CLI scope for each command.
@@ -59,7 +59,8 @@ export function permitted(pool: Command[], grants: string[]) {
   const full = cliMode(grants)
   const trusted = trustedMode(grants)
   return pool.filter((c) => {
-    if (c.hidden || c.localOnly || identityAdmin(c.name) || c.name === 'mcp serve') return false
+    if (c.hidden || c.localOnly || c.name === 'mcp serve') return false
+    if (identityAdmin(c.name)) return !c.provider && delegatedIdentityAdmin(c.name, grants)
     const scope = scopeOf(c.name)
     if (c.provider) {
       if (trustedPlugin(c, trusted)) return grants.includes(scope)
