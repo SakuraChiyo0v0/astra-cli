@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { compileReads, permissionKey } from '../src/core/plugins/permissions.ts'
+import { sessionAvailable, sessionOutput, sessionQueries } from '../src/core/plugins/session-report.ts'
+import { activeReads, approvalFor } from '../src/core/plugins/access.ts'
 import { manifestSchema, validateCommands, type Manifest } from '../src/core/plugins/format.ts'
 import { checkGraph, pluginCommands, type Host } from '../src/core/plugins/runtime.ts'
 import type { Installed, Body } from '../src/core/plugins/state.ts'
@@ -17,6 +19,37 @@ const sha256 = 'a'.repeat(64)
 const pin: Installed = {id,version:manifest.version,sha256,files:[sha256,sha256,sha256],enabled:true,signedAtSequence:5}
 const metadata = new Map([[id,{manifest,commands}]])
 const host: Host = {version:'2.1.0',legacy:[],legacyCommands:new Map(),reserved:[],replaceable:[]}
+
+test('游玩摘要只接受审核过的表组合和命令，换包或停用会使共享失效', () => {
+  const tables = ['database.read:vrcx_sakura_dataset.records', 'database.read:vrcx_sakura_dataset.changes']
+  const official = { ...pin, id: 'vrcx', signedAtSequence: 7 }
+  const info = {
+    manifest: { ...manifest, id: official.id, permissions: tables },
+    commands: ['session', 'friend'].map(name=>({path:[name],handler:name,options:{},usage:'astra vrcx '+name,summary:name})),
+  }
+  const packages = [official]
+  const data = new Map([[official.id, info]])
+  const grant = approvalFor('vrcx', packages, data)
+  assert.ok(grant)
+  const body = { packages, retired: [], serviceApprovals: { vrcx: grant } }
+  assert.deepEqual(activeReads('vrcx', body, data), ['vrcx session'])
+  for (const change of [{ sha256: 'b'.repeat(64) }, { enabled: false }, { signedAtSequence: 6 }, { signedAtSequence: undefined }])
+    assert.deepEqual(activeReads('vrcx', { ...body, packages: [{ ...official, ...change }] }, data), [])
+  assert.equal(sessionAvailable(official, { ...info, manifest: { ...info.manifest, permissions: [...tables, ...permissions] } }), false)
+  assert.equal(sessionAvailable(official, { ...info, commands: info.commands.slice(1) }), false)
+  assert.equal(compileReads(sessionQueries(), tables).length, 2)
+})
+
+test('服务摘要对输出做白名单校验，拒绝夹带身份、世界和自定义间隔', () => {
+  const data = {
+    status: 'recorded', visits: 1, gapMinutes: 5, start: '2026-01-01T01:00:00Z', end: '2026-01-01T01:01:00Z',
+    elapsedMs: 60000, inWorldMs: 60000, lastVisitMs: 60000,
+  }
+  assert.deepEqual(sessionOutput(data), { data })
+  for (const change of [{ owner: 'fixture' }, { world: 'fixture' }, { gapMinutes: 1 }, { visits: 501 }, { start: 'text' }])
+    assert.throws(() => sessionOutput({ ...data, ...change }), { code: 'PLUGIN_PROTOCOL' })
+  assert.throws(() => sessionOutput({ status:'no_matching_records', account:'fixture' }), { code:'PLUGIN_PROTOCOL' })
+})
 
 test('表读取权限只接受精确表名，拒绝通配、系统表、重复声明和其他宿主能力', () => {
   validateCommands(id,commands,manifest)

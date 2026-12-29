@@ -2,11 +2,69 @@
 
 运行 `astra mcp serve`，用 HTTPS 提供无状态 Streamable HTTP，路径为 `/mcp`。仅支持 POST。使用同一 ASTRA_HOME、网络和媒体挂载，设置 ASTRA_MCP_CERT、ASTRA_MCP_KEY（PEM 文件路径）和 ASTRA_MCP_PRINCIPAL（允许的 service 名，多个名字用英文逗号分开，逐个精确匹配）。默认监听回环地址的 9120 端口，可用 ASTRA_MCP_HOST 和 ASTRA_MCP_PORT 指定。容器只映射到可信内网，不转发到公网。CLI 升级后重启独立 MCP 服务以加载新版本，原有 worker 保持原版本。
 
+## 首次配对
+
+2.4.0 在本机用一条命令创建独立服务、授予用途角色并签发限期令牌。每台设备取一个新名字。已经手工创建的服务用 [`plugin access`](#按用途授权) 调整权限，配对不会接管同名账号。
+
+1. **服务端一次设置。** 保留 HTTPS 证书、私钥和既有名单。只允许配对设备时设置 `ASTRA_MCP_PRINCIPAL=@paired`。保留旧服务可写成 `ASTRA_MCP_PRINCIPAL=desktop,@paired`。首次切换配置或更新服务版本后重启 `astra mcp serve`。以后新增、撤销配对无需重启。也可以继续只列出精确的服务名。
+2. **本机选择命令。** 在同一实例用文件 owner 操作。只读查询需要先在安装或更新对应包时加 `--service-read allow` 并确认。下面以只给笔记本共享已批准的游玩摘要为例。
+
+```sh
+astra mcp pair laptop personal --only vrcx.session
+```
+
+3. **交给客户端。** 在终端核对设备名和范围，确认后查看 `data.tokenFile`。令牌只写入 `ASTRA_HOME` 下的新文件，私密导入对应客户端的 Bearer 凭据字段。不要把令牌、文件或备份发到聊天里。文件在 POSIX 上以 `0600` 创建，Windows 继承实例目录的访问权限。妥善保管或在导入后移除交付文件。配对不会替你修改客户端或真实服务配置。
+4. **验收。** 在设备上运行 `astra_help` 和获准的查询。`@paired` 每次只接受有效的配对令牌。同名服务的手工令牌不会因此获准。显式列出的服务名仍按原规则接受该账号的有效令牌。
+
+| 目的 | 本机命令 |
+| --- | --- |
+| 先看范围，暂不签发 | `astra mcp pair laptop personal --only vrcx.session --dry-run` |
+| 查状态、到期时间与命令限制 | `astra mcp pair laptop --only vrcx.session` |
+| 调整用途，保留令牌 | `astra plugin access laptop public --only weather` |
+| 只撤回用途角色，保留令牌 | `astra plugin access laptop off` |
+| 断开设备，撤销配对令牌并解绑用途角色 | `astra mcp pair laptop off` |
+
+令牌默认 90 天，首次配对可加 `--days 30`，范围 1 至 3650 天。仅在签发时返回交付路径。令牌遗失请先断开，再重新配对。到期可直接重配，仍有额外令牌或手工角色时请另选设备名。撤销保留手工角色和手工令牌，已经开始执行的操作不会回滚。非交互环境先用 `--dry-run`，核对后在相同命令中将它改成 `--accept-plan <planDigest>`。用途或有效期改变后须重新预览。
+
 ## 访问控制
 
 服务启动沿用本机认证。为客户端创建独立 service 和角色，按需授予精确命令 scope，签发独立令牌，客户端用 Bearer 请求头发送。吊销用 `astra auth token revoke <id前缀>`。不向客户端分发 owner 令牌。
 
 服务每次验证身份，取角色与 src/core/mcp-policy.ts 的交集，子进程再用调用者令牌走一遍 CLI 的路由和鉴权。默认受限模式按命令和参数清单开放。单独授予 assets.read-owner 才允许 service 通过 lib stats、lib find、lib where 读本机 owner 的资产，不含其他主体私有记录。任务仍按发起人隔离。
+
+## 按用途授权
+
+2.4.0 提供 `plugin access`。在服务对应的实例里使用本机文件 owner。先用服务名查看已有权限，或者只看关心的命令。以下例子用 `desktop` 代表一台设备。
+
+```sh
+astra plugin access desktop --only weather,vrcx.session
+astra plugin access desktop
+```
+
+`checks` 逐项给出原因和操作提示。未安装、已停用、插件损坏、尚未批准共享、服务角色缺少命令、服务不在当前名单中会分别提示。没有设置 `ASTRA_MCP_PRINCIPAL` 时，`allowlist` 显示 `unknown`。本机诊断只能说明当前环境，实际接入还需在对应客户端用 `astra_help` 验证。
+
+| 用途 | 本次计划能授予的范围 |
+| --- | --- |
+| `public` | 已批准的公开查询，例如天气、B 站搜索、音乐搜索 |
+| `personal` | 上述查询及已批准的个人历史、收藏、游玩时长摘要等 |
+| `execute` | 必须使用独立服务并通过 `--only` 点名。包括 `bili.get`、`music.get` 和正式包在 `assistant.execute` 中声明的前台命令。允许所选命令的下载和写入参数 |
+| `off` | 移除本工具为该账号管理的用途角色，保留手工角色和令牌 |
+
+**先核对包，再决定哪个助手能用。** 例如只给这台设备查看最近一次游玩摘要。首次安装时先预览 `astra plugin install vrcx --service-read allow --dry-run`。已安装时可用同版本 `plugin update vrcx@1.0.0 --service-read allow --dry-run`，版本以 `plugin info vrcx` 为准。确认这一步会在本实例开放该包的指定查询，已有精确角色的账号也可能因此获得访问。仅核对通过后继续。
+
+```sh
+astra plugin access desktop personal --only vrcx.session --dry-run
+astra plugin access desktop personal --only vrcx.session
+astra plugin access desktop --only vrcx.session
+```
+
+第二条在交互式终端询问一次。脚本请在相同参数后附 `--accept-plan <本次 planDigest>`，仅 `applied: true` 表示已应用。核对 `previous`、`grants`、`added` 和 `removed`。每次配置会**替换这个用途角色的完整权限**，要保留多项时在 `--only` 后用英文逗号全部列出。不提供 `--only` 时只选当下满足用途的命令，未来新增命令不会自动授予。若已有手工角色会被连带扩权，或用途角色被其他账号共用，命令会停止。
+
+`plugin access` 也能创建 service 并配置用途角色，令牌仍由你单独管理。新设备建议直接用 [`mcp pair`](#首次配对)。手工服务继续使用原有名单和令牌。`plugin access desktop off` 仅撤回此用途角色。
+
+**插件声明与设备授权。** [普通插件声明](plugins.md#由插件声明助手用途)的命令会自动出现在相应的用途预览中。宿主同时记录命令和当时的用途。把公开查询改为个人查询、执行命令或撤掉声明，原有授权都不能直接沿用。仅有通配符、同名命令或可信模式也不能替代用途授权。按新用途重新核对包和设备即可。
+
+**游玩摘要的范围**仅限正式签名的 `vrcx`（stable-7 起）和无参数 `vrcx session`。宿主用固定查询确认单账号，再按默认 5 分钟间隔返回时长统计或数据不完整状态。多个账号时拒绝合并。服务不能指定账号、调整间隔、读取表、查询好友或列出世界访问记录。数据库权限与共享批准分别绑定确切包，停用、换包或移除后须重新核对。
 
 ## 选择权限
 
@@ -28,7 +86,7 @@
 
 为可信 service 单独建立一个角色，显式授予 `mcp.cli` 和需要的精确命令 scope。只有字面值 `mcp.cli` 才启用 CLI 模式。它本身不给任何业务权限，通配符也不能代替这个开关。每次请求重新计算可见范围。CLI 模式会放宽受限目录与参数清单，保留命令路由、主体身份、本机限制和写参数检查。通配符可能开放敏感的核心管理能力，应只授权用到的命令。避免在聊天、日志或持久化配置中输入凭据。
 
-隐藏 worker、兼容别名、`mcp serve` 和标记为 `localOnly` 的命令不属于 RPC 目录。插件管理、外部 CLI 适配器和只允许本机处理的旧任务都不能由服务调用。普通模式的插件拒绝 `--download`、`--out`、`--notify`、`--force`、`--apply`、`--save`、`--upload` 和 `--sync` 等写参数。使用 `astra_help` 查看可用参数，`astra_run` 不接受 `--help` 或 `-h`。
+隐藏 worker、兼容别名、`mcp serve`、`mcp pair` 和标记为 `localOnly` 的命令不属于 RPC 目录。插件管理、外部 CLI 适配器和只允许本机处理的旧任务都不能由服务调用。普通模式的插件拒绝 `--download`、`--out`、`--notify`、`--force`、`--apply`、`--save`、`--upload` 和 `--sync` 等写参数。使用 `astra_help` 查看可用参数，`astra_run` 不接受 `--help` 或 `-h`。
 
 部署时先创建未绑定的角色，核对 scope 后用 `astra auth principal grant <service-name> <role>` 单独绑定。保留之前的受限角色。撤回用 `astra auth principal grant <service-name> <role> --remove`，随后复核命令列表。撤回不终止已执行的任务。
 
@@ -63,7 +121,7 @@ astra plugin install bili --service-read allow --dry-run
 astra plugin install bili --service-read allow --accept-plan "本次预览返回的 planDigest"
 ```
 
-离线部署时两条命令都带上同一份 `--offline <签名目录>`。对 `douyin` 与 `github` 分别预览和确认。`--preset full` 只补缺包，不会重新审批已装插件。已有相同版本可以按上例重新审批，更新版本时用 `plugin update`。撤销时把 `allow` 改为 `deny` 再预览与确认。升级或依赖摘要变化后要复核审批，回滚不会恢复已撤销的授权。`astra plugin list` 可查看各包的 `active` 和 `serviceRead`。
+离线部署时两条命令都带上同一份 `--offline <签名目录>`。对 `douyin` 与 `github` 分别预览和确认。`--preset full` 只补缺包，不会重新审批已装插件。已有相同版本可以按上例重新审批，更新版本时用 `plugin update`。撤销时把 `allow` 改为 `deny` 再预览与确认。主包或依赖变化时，只有[个人使用](plugins.md#个人使用)中的兼容更新可以续用已有审批。回滚不会恢复已撤销的授权。`astra plugin list` 可查看各包的 `active` 和 `serviceRead`。
 
 假设一个已列入允许名单的 service 只有下列十条精确命令权限，且三个插件都已启用并获批。最后一列额外授予字面值 `mcp.cli`。
 

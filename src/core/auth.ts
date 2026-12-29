@@ -76,6 +76,10 @@ const SCHEMA = [
      expires_at text,
      revoked_at text
    )`,
+  `create table if not exists astra_mcp_pair (
+     principal_id text primary key,
+     token_id text not null unique
+   )`,
   `create table if not exists astra_role (
      id text primary key,
      name text not null unique,
@@ -423,6 +427,7 @@ export async function purgePrincipal(
   if (!principal) throw new AstraError('NOT_FOUND', `主体不存在：${name}`, { hint: '`astra auth principal list` 看现有主体' })
   if (principal.kind === 'owner') throw invalidInput('owner 不能删', '这是本机唯一入口')
   const tokens = await db.conn.exec('delete from astra_token where principal_id = ?', [principal.id])
+  await db.conn.exec('delete from astra_mcp_pair where principal_id = ?', [principal.id])
   const roles = await db.conn.exec('delete from astra_principal_role where principal_id = ?', [principal.id])
   await db.conn.exec('delete from astra_principal where id = ?', [principal.id])
   return { tokens, roles }
@@ -446,7 +451,11 @@ export function auditGrants(
   const visible = commands.filter((c) => !c.hidden).map((c) => scopeOf(c.name))
   const uncovered = visible.filter((scope) => !grants.some((g) => matchScope(g.pattern, scope)))
   const special = new Set(['*', 'assets.read-owner', 'mcp.cli', 'mcp.trusted', 'mcp.identity-admin', 'bot.read'])
-  const unknownGrants = grants.filter(g => !special.has(g.pattern) && !visible.some(scope => matchScope(g.pattern, scope)))
+  const unknownGrants = grants.filter(g => {
+    const intent = /^mcp\.intent\.(?:public|personal|execute)\.(.+)$/.exec(g.pattern)
+    if (intent) return !visible.includes(intent[1]!)
+    return !special.has(g.pattern) && !visible.some(scope => matchScope(g.pattern, scope))
+  })
   return { uncovered, unknownGrants, totalCommands: visible.length, totalGrants: grants.length }
 }
 

@@ -4,7 +4,7 @@ import { hash } from './format.ts'
 import { cachedStable, checkHistory, checkPin, knownIndex, type SignedIndex } from './registry.ts'
 import { updateHistory, type Snapshot } from './state.ts'
 
-// doctor 已检查当前文件和依赖。从完整初装连续更新，允许在 2.2 系列或 2.3.0 上单独安装正式音乐同步插件。
+// 初始清单由安装收据绑定。后续只允许连续的正式更新和追加，逐代使用当时的签名索引复验。
 export function updateProof(base: Snapshot, version: string) {
   const history = updateHistory(base)
   const original = history?.[0]?.body
@@ -12,23 +12,21 @@ export function updateProof(base: Snapshot, version: string) {
   if (!history || !original || !current || current.channel !== 'stable') return
   const latest = cachedStable(current.sequence)
   checkHistory(latest, current)
-  const ids = original.packages.map(p => p.id).sort()
-  if (ids.length !== 28 || ids.includes('bili-music-sync')) return
+  const first = original.packages[0]?.signedAtSequence
+  if (!first || first < 3) return
   const indexes = new Map<number, ReturnType<typeof cachedStable>>()
   indexes.set(latest.sequence, latest)
   let previous = original
   for (const { body } of history) {
-    const extra = body.packages.find(p => p.id === 'bili-music-sync')
-    if (extra && ((extra.signedAtSequence ?? 0) < 6 || !extra.enabled)) return
-    if (!extra && previous.packages.some(p => p.id === 'bili-music-sync')) return
-    if (!isDeepStrictEqual(body.packages.filter(p => p !== extra).map(p => p.id).sort(), ids) ||
+    const ids = new Set(body.packages.map(p => p.id))
+    if (previous.packages.some(p => !ids.has(p.id)) ||
         !isDeepStrictEqual(body.retained, original.retained) ||
         !isDeepStrictEqual(body.retired, original.retired)) return
     for (const pin of body.packages) {
       const seq = pin.signedAtSequence
       const old = previous.packages.find(p => p.id === pin.id)
-      if (!pin.enabled || !seq || (!old && pin !== extra) || seq < (old?.signedAtSequence ?? 3) ||
-          (body === original && seq !== 3)) return
+      if (!pin.enabled || !seq || seq < (old?.signedAtSequence ?? first) || seq > latest.sequence ||
+          (body === original && seq !== first)) return
       const known = indexes.get(seq) ?? cachedStable(seq)
       indexes.set(seq, known)
       checkPin(pin, version, { known })
@@ -44,7 +42,9 @@ export function updateProof(base: Snapshot, version: string) {
   for (const pin of base.body.packages) checkPin(pin, version, { known: latest })
   return {
     initial: original.packages.map(({id, version, sha256, enabled}) => ({id, version, sha256, enabled})),
-    initialIndex: indexes.get(3)?.fileSha256,
+    initialIndex: indexes.get(first)?.fileSha256,
+    final: base.body.packages.map(({id, version, sha256, enabled, signedAtSequence}) =>
+      ({id, version, sha256, enabled, signedAtSequence})),
     historyDigest: hash(JSON.stringify(history)),
     latestSequence: latest.sequence,
     latestIndex: latest.fileSha256,

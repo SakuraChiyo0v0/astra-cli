@@ -34,13 +34,23 @@ astra bili info BV1GJ411x7h7
 
 ## 从哪里开始
 
+**[Astra CLI 2.4.0](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.4.0)** 新增以下入口。没有改过信任设置的实例沿用原来的确认方式。
+
+| 我想做什么 | 从这里开始 |
+| --- | --- |
+| 自己在本机用 | `astra plugin trust` 查看当前模式。看过[官方来源的信任范围](docs/plugins.md#个人使用)后，可选 `astra plugin trust official` |
+| 第一次接入助手 | [配对一台设备](docs/MCP.md#首次配对)。例如只共享已批准的游玩摘要，运行 `astra mcp pair laptop personal --only vrcx.session` |
+| 查助手为什么看不到某条命令 | `astra plugin access desktop --only vrcx.session`。把 `desktop` 换成助手的服务名，参考[按用途授权](docs/MCP.md#按用途授权) |
+| 写一个插件，马上试一试 | 在[插件源码仓](https://github.com/SakuraChiyo0v0/astra-plugins)安装依赖后执行 `npm run dev -- vrcx session`。使用模拟记录，不连接个人数据库 |
+| 让新插件可供助手调用 | 在插件仓运行 `npm run plugin:new -- fieldnote --assistant public`。普通命令从[插件清单声明用途](docs/plugins.md#由插件声明助手用途)，无需修改宿主的命令表 |
+
 需要 **Node.js 24 或更高版本**。从[发行页](https://github.com/SakuraChiyo0v0/astra-cli/releases)下载发行文件，按[安装指南](docs/release-assets.md)核验签名、预览并确认安装。程序目录和存放账号、数据的状态目录要分开。
 
 | 你的环境 | 选哪个包 |
 | --- | --- |
 | 电脑上只用几项功能 | 精简包。先装核心，再在线选插件 |
 | NAS 或离线机器 | 完整包。内含签名索引和插件包，新装时加 `--preset full` 可一次装齐 |
-| 从 2.0.0、2.1.0、2.2.0、2.2.1 或 2.3.0 升级到 2.3.1 | 使用完整包，保留原安装收据、程序目录和状态目录。参见[升级与回退](docs/release-assets.md) |
+| 从已有的 2.x 安装升级 | 使用目标版本的完整包，保留原安装收据、程序目录和状态目录。参见[升级与回退](docs/release-assets.md) |
 | 从官方 0.93.0 迁移 | 先备份并停止写入，按[迁移步骤](docs/release-assets.md)使用完整包。保留原执行器，供旧任务恢复 |
 
 ### 试跑第一条查询
@@ -129,7 +139,7 @@ node "$entry" bili info BV1GJ411x7h7
 | `astra_help` 发现可用命令 | `{"query":"bili history search"}` |
 | `astra_run` 执行查询 | `{"command":"bili history search","args":["摄影","--limit","5"]}` |
 
-本机安装了插件，远程助手也未必能看到它。常规只读接入时，先批准对应插件及依赖的服务访问，再给调用方授予具体命令权限。每台设备使用独立的服务令牌，保留本机所有者令牌自用。
+只读接入时，在安装或更新插件时加 `--service-read allow` 批准查询。服务端名单启用 `@paired` 后，本机用 `mcp pair` 选择命令并为每台设备生成独立令牌。以后用 `plugin access` 调整权限，断开设备用 `mcp pair <设备名> off`。本机所有者令牌留在本机。
 
 ### 输出约定
 
@@ -145,7 +155,7 @@ SDK 1.4 支持[逐表审批数据库读取权限](docs/plugins.md)。在连接 S
 
 SDK 1.3 支持[跨插件调用与独立状态](docs/plugins.md)。[音乐收藏同步](https://github.com/SakuraChiyo0v0/astra-plugins/blob/main/docs/bili-music-sync.md)可从正式源单独安装。
 
-Astra 2.3.1 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
+Astra 2.4.0 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
 
 | 组件 | 负责什么 |
 | --- | --- |
@@ -185,5 +195,7 @@ npm run check
 ### 开发新能力
 
 新增平台优先从[插件脚手架](https://github.com/SakuraChiyo0v0/astra-plugins#从零创建一个插件)开始。接入本地外部工具前，先看[适配边界](docs/external.md)。
+
+在配套插件仓的根目录可以直接运行 `npm run plugin:new -- hello-world`、`npm run dev -- hello-world`、`npm run test:plugin -- hello-world`。使用本机 owner 的 CLI 入口见[本地开发](docs/plugins.md#本地开发)。
 
 </details>

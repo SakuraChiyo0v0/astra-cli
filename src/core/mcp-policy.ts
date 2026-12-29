@@ -1,4 +1,4 @@
-import { writeOptions } from './plugins/readonly.ts'
+import { matchesIntent, writeOptions } from './plugins/readonly.ts'
 import { describeCommand, type Command } from './command.ts'
 import { scopeOf, matchScope, identityAdmin, delegatedIdentityAdmin, trustedMode } from './auth.ts'
 
@@ -64,11 +64,13 @@ export function permitted(pool: Command[], grants: string[]) {
     if (identityAdmin(c.name)) return !c.provider && delegatedIdentityAdmin(c.name, grants)
     const scope = scopeOf(c.name)
     if (c.provider) {
+      if (!matchesIntent(c, grants)) return false
       if (trustedPlugin(c, trusted)) return grants.includes(scope)
       return (
         c.provider.serviceRead &&
         grants.includes(scope) &&
-        (full || catalog.has(scope) || scope === 'bili.history.stats' || scope === 'bili.history.search')
+        (full || catalog.has(scope) || scope === 'bili.history.stats' || scope === 'bili.history.search' ||
+          !!c.provider.summaryOnly || c.provider.assistant === 'public' || c.provider.assistant === 'personal')
       )
     }
     if (scope.startsWith('github.')) return (full || catalog.has(scope)) && grants.includes(scope)
@@ -79,7 +81,8 @@ export function discover(pool: Command[], query = '', offset = 0, full = false, 
   const q = query.trim().toLowerCase()
   if (!q) return { domains: [...new Set(pool.map((c) => c.name.split(' ')[0]))], count: pool.length }
   const exact = pool.find((c) => c.name === q)
-  if (exact && full && exact.provider && !trustedPlugin(exact, trusted)) return describeCommand({
+  if (exact?.provider?.summaryOnly) return describeCommand({...exact,options:{},notes:undefined,usage:'astra '+exact.name})
+  if (exact && (full || exact.provider?.assistant) && exact.provider && !trustedPlugin(exact, trusted)) return describeCommand({
     ...exact, options:Object.fromEntries(Object.entries(exact.options??{}).filter(([key])=>!writeOptions.has(key))),
     usage:exact.usage.split(' [--')[0]!,notes:undefined,
   })
@@ -102,6 +105,7 @@ export function discover(pool: Command[], query = '', offset = 0, full = false, 
   }
 }
 export function validateArgs(c: Command, args: string[], full = false, trusted = false) {
+  if (c.provider?.summaryOnly) return args.length === 0
   if(c.provider && !trustedPlugin(c, full && trusted) && args.some(a=>a.startsWith('--') && writeOptions.has(a.slice(2).split('=')[0]!))) return false
   if (c.name.startsWith('github ') && args.some(a => a.split('=')[0] === '--notify')) return false
   // In CLI mode parseCommandArgs is authoritative. Never let a global flag
@@ -111,8 +115,8 @@ export function validateArgs(c: Command, args: string[], full = false, trusted =
   for (const a of args) {
     if (/[\0\r\n]/.test(a)) return false
     if (a.startsWith('-')) {
-      const key = a.slice(2)
-      if (!a.startsWith('--') || !flags.has(key) || !Object.hasOwn(c.options ?? {}, key)) return false
+      const key = c.provider?.assistant ? a.slice(2).split('=', 1)[0]! : a.slice(2)
+      if (!a.startsWith('--') || (!flags.has(key) && !c.provider?.assistant) || !Object.hasOwn(c.options ?? {}, key)) return false
     }
   }
   return true

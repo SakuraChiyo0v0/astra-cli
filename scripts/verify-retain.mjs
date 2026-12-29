@@ -1,4 +1,5 @@
 /** 在全新的临时目录中验证官方 0.93.0 的休眠任务保留和回退。绝不操作已安装副本。 */
+import cliPackage from '../package.json' with { type: 'json' }
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -25,6 +26,8 @@ import { promisify } from 'node:util'
 import { gunzipSync } from 'node:zlib'
 import { extract } from 'tar-stream'
 
+const hostVersion = cliPackage.version
+
 const [archive, candidate, index, scratch] = process.argv.slice(2)
 if (!archive || !candidate || !index)
   throw new Error(
@@ -36,7 +39,7 @@ const installation = join(root, 'Astra 离线演练')
 const stub = join(installation, 'astra.mjs')
 const releases = join(installation, 'releases')
 const prior = join(releases, '0.93.0')
-const next = join(releases, '2.3.1', 'astra.mjs')
+const next = join(releases, hostVersion, 'astra.mjs')
 const silent = join(home, 'music', 'silence.flac')
 const hash = (input) => createHash('sha256').update(input).digest('hex')
 const sum = (file) => hash(readFileSync(file))
@@ -169,14 +172,14 @@ async function prepare() {
   const dist = resolve(candidate)
   const bundled = join(dist, 'releases', '0.93.0')
   if (existsSync(bundled)) {
-    const message = '候选目录夹带非官方 0.93.0，需使用只含新版桩和 2.3.1 目录的发行包'
+    const message = '候选目录夹带非官方 0.93.0，需使用只含新版桩和当前宿主目录的发行包'
     const files = readdirSync(bundled, { recursive: true, withFileTypes: true }).filter(
       (file) => !file.isDirectory(),
     )
     assert.ok(files.length === names.length && files.every((file) => file.isFile()), message)
     for (const name of names) assert.ok(sum(join(bundled, name)) === sum(join(prior, name)), message)
   }
-  cpSync(join(dist, 'releases', '2.3.1'), dirname(next), { recursive: true })
+  cpSync(join(dist, 'releases', hostVersion), dirname(next), { recursive: true })
   copyFileSync(join(dist, 'astra.mjs'), join(root, 'next-entry'))
   const result = spawnSync(
     'ffmpeg',
@@ -185,7 +188,7 @@ async function prepare() {
   )
   assert.equal(result.status, 0, '需要本机 ffmpeg 生成测试静音')
   assert.equal((await cli('version', { entry: stub })).version, '0.93.0')
-  assert.equal((await cli('version')).version, '2.3.1')
+  assert.equal((await cli('version')).version, hostVersion)
   await cli('auth owner-token', { entry: stub, secret: true })
   await cli('db migrate', { entry: stub })
   await cli('jobs', { entry: stub })
@@ -307,7 +310,7 @@ async function migration(original) {
   assert.equal(sum(stub), sum(join(root, 'prior-entry')))
   assert.equal((await cli('version', { entry: stub })).version, '0.93.0')
   switchTo(join(root, 'next-entry'))
-  assert.equal((await cli('version', { entry: stub })).version, '2.3.1')
+  assert.equal((await cli('version', { entry: stub })).version, hostVersion)
   const doctor = await cli('plugin doctor', { entry: stub })
   assert.equal(doctor.retained.available, true)
   assert.equal(doctor.retained.count, 19)
@@ -383,7 +386,7 @@ async function migration(original) {
   await cli('job ' + own + ' --items', { entry: stub })
   assert.equal(snapshot(), final)
   switchTo(join(root, 'next-entry'))
-  assert.equal((await cli('version', { entry: stub })).version, '2.3.1')
+  assert.equal((await cli('version', { entry: stub })).version, hostVersion)
   assert.equal((await cli('plugin list', { entry: stub })).retained.count, 19)
   assert.equal(snapshot(), final)
   assert.equal(connections, 0)

@@ -3,13 +3,14 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import pg from 'pg'
 
-if (process.argv.length !== 4) throw Error('需要构建后的 astra.mjs 和本地 vrcx 测试索引')
+if (process.argv.length !== 4) throw Error('需要构建后的 astra.mjs 和本地 vrcx 索引文件或正式签名包目录')
 const bin = resolve(process.argv[2])
 const index = resolve(process.argv[3])
 assert.ok(existsSync(bin) && existsSync(index))
@@ -19,12 +20,16 @@ const cluster = join(root, 'cluster')
 const pass = join(root, 'init')
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ASTRA_|PG)/i.test(k)))
 env.ASTRA_HOME = home
-env.ASTRA_PLUGIN_INDEX = index
+const signed = statSync(index).isDirectory()
+if (!signed) env.ASTRA_PLUGIN_INDEX = index
 const secret = randomBytes(32).toString('hex')
 
 function tool(name, args) {
-  const p = spawnSync(name,args,{cwd:root,env,encoding:'utf8',windowsHide:true,timeout:60000})
-  if (p.status !== 0) throw Error(name + ' failed: ' + (p.error?.code ?? p.status) + ' ' + p.stderr.slice(-300).replaceAll(secret,'***'))
+  // Windows 上长驻的 postgres 可能继承 pg_ctl 的管道，子进程已退出但 spawnSync 仍在等待 EOF。
+  const detachedLog = process.platform==='win32' && name==='pg_ctl' && args.includes('start')
+  const p = spawnSync(name,args,{cwd:root,env,encoding:'utf8',windowsHide:true,timeout:60000,
+    stdio:detachedLog?'ignore':'pipe'})
+  if (p.status !== 0) throw Error(name + ' failed: ' + (p.error?.code ?? p.status) + ' ' + (p.stderr??'').slice(-300).replaceAll(secret,'***'))
 }
 function run(args, fail = false, extra = {}) {
   const p = spawnSync(process.execPath,[bin,...args],{cwd:root,env:{...env,...extra},encoding:'utf8',windowsHide:true,timeout:45000})
@@ -39,6 +44,44 @@ function run(args, fail = false, extra = {}) {
 
 let client
 let started = false
+async function testReport(token, expected, grants) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+  const { tools } = await import('../src/mcp.ts')
+  const { permitted } = await import('../src/core/mcp-policy.ts')
+  const { setPinnedEntry } = await import('../src/core/entry.ts')
+  for (const key of Object.keys(process.env)) if (/^(ASTRA_|PG)/i.test(key)) delete process.env[key]
+  process.env.ASTRA_HOME = home
+  process.env.ASTRA_DB_URL = env.ASTRA_DB_URL
+  const {version,commands} = run(['help'])
+  const url = pathToFileURL(join(dirname(bin),'releases',version,'astra.mjs'))
+  const {route} = await import(url.href)
+  setPinnedEntry(url.href)
+  const all = await Promise.all(commands.map(async c=>(await route(c.command.split(' '))).command))
+  const pool = permitted(all,grants)
+  assert.deepEqual(pool.map(c=>c.name),['vrcx session'])
+  const server = tools(version,pool,route,token)
+  const reader = new Client({name:'report-test',version:'1'})
+  const [a,b] = InMemoryTransport.createLinkedPair()
+  await server.connect(b)
+  await reader.connect(a)
+  try {
+    const help = await reader.callTool({name:'astra_help',arguments:{query:'vrcx session'}})
+    assert.doesNotMatch(JSON.stringify(help.content),/--owner|--gap/)
+    const call = async (command,args=[]) => JSON.parse((await reader.callTool({
+      name:'astra_run',arguments:{command,args},
+    })).content[0].text)
+    assert.deepEqual((await call('vrcx session')).data,expected)
+    assert.ok((await call('vrcx session',['--owner','usr_other'])).error)
+    assert.ok((await call('vrcx friend',['name'])).error)
+    const revoke = ['plugin','access','reports','off']
+    run([...revoke,'--accept-plan',run([...revoke,'--dry-run']).planDigest])
+    assert.equal((await call('vrcx session')).error?.code,'FORBIDDEN')
+  } finally {
+    await reader.close()
+    await server.close()
+  }
+}
 try {
   const server = createServer().listen(0,'127.0.0.1')
   await once(server,'listening')
@@ -76,13 +119,13 @@ try {
     await client.query('insert into vrcx_sakura_dataset.records values ($1,$2) on conflict(key_sha256) do update set revision=excluded.revision',[digest,n])
   }
   run(['auth','owner-token'])
-  const install = ['plugin','install','vrcx']
+  const install = ['plugin','install','vrcx',...(signed ? ['--offline',index,'--service-read','allow'] : [])]
   const plan = run([...install,'--dry-run'])
   assert.deepEqual(plan.addedCommands.sort(), ['vrcx freshness','vrcx friend','vrcx session','vrcx visits'])
   assert.equal(plan.packages.length,1)
   assert.deepEqual(plan.packages[0].permissions, ['database.read:vrcx_sakura_dataset.records','database.read:vrcx_sakura_dataset.changes'])
   assert.ok(plan.needsApproval.length)
-  console.log(JSON.stringify({permissions:plan.packages[0].permissions,needsApproval:plan.needsApproval}))
+  console.error(JSON.stringify({permissions:plan.packages[0].permissions,needsApproval:plan.needsApproval}))
   assert.equal(run(install,true).code,'PLUGIN_APPROVAL_REQUIRED')
   assert.equal(run([...install,'--accept-plan','0'.repeat(64)],true).code,'PLUGIN_STATE_CHANGED')
   assert.equal(run(['plugin','list']).items.length,0)
@@ -103,6 +146,36 @@ try {
   assert.deepEqual(query('session'),{status:'recorded',gapMinutes:5,visits:3,start:'2026-01-01T23:55:00.000+08:00',
     end:'2026-01-02T00:11:00.000+08:00',elapsedMs:960000,inWorldMs:660000,lastVisitMs:60000})
   assert.equal(query('session','--gap','4').visits,1)
+  let service
+  if (signed) {
+    const access=['plugin','access','reports','personal','--only','vrcx.session']
+    const pair=['mcp','pair',...access.slice(2)]
+    const preview=run([...pair,'--dry-run'])
+    assert.deepEqual(preview.grants,['vrcx.session'])
+    assert.equal(run([...access,'--accept-plan',preview.planDigest],true).code,'PLUGIN_STATE_CHANGED')
+    const device=run([...pair,'--accept-plan',preview.planDigest])
+    assert.equal(device.pairing.state,'active')
+    assert.equal(dirname(device.tokenFile),home)
+    service={ASTRA_TOKEN:readFileSync(device.tokenFile,'utf8').trim()}
+    assert.ok(!JSON.stringify(device).includes(service.ASTRA_TOKEN))
+    assert.ok(service.ASTRA_TOKEN)
+    assert.deepEqual(run(['vrcx','session'],false,service),query('session'))
+    const revokeShare = ['plugin','update','vrcx','--offline',index,'--service-read','deny']
+    const revoked = run([...revokeShare,'--dry-run'])
+    assert.deepEqual(revoked.revokedReads,['vrcx'])
+    run([...revokeShare,'--accept-plan',revoked.planDigest])
+    assert.equal(run(['vrcx','session'],true,service).code,'FORBIDDEN')
+    assert.equal(query('session').status,'recorded')
+    const restore = ['plugin','update','vrcx','--offline',index,'--service-read','allow']
+    const approval = run([...restore,'--dry-run'])
+    assert.equal(approval.needsApproval.length,1)
+    run([...restore,'--accept-plan',approval.planDigest])
+    assert.deepEqual(run(['vrcx','session'],false,service),query('session'))
+    for (const args of [['session','--owner',account],['session','--gap','4'],['visits'],['friend','A'],['freshness']])
+      assert.equal(run(['vrcx',...args],true,service).code,'FORBIDDEN')
+    await testReport(service.ASTRA_TOKEN,query('session'),preview.grants)
+    run([...access,'--accept-plan',run([...access,'--dry-run']).planDigest])
+  }
   assert.deepEqual(query('visits','--limit','1'),[{world:'Station',start:'2026-01-02T00:10:00.000+08:00',end:'2026-01-02T00:11:00.000+08:00',ms:60000}])
   const name = "O'Neil"
   const feed = 'usrab_feed_online_offline'
@@ -117,6 +190,7 @@ try {
   assert.equal(run(['vrcx','friend',name,'--limit','1'],true).code,'INVALID_INPUT')
   assert.equal(query('friend','usr_friend').length,1)
   await event(7,table,{...world('2025-12-01T13:55:00Z',1),owner_id:'usr_other'})
+  if (service) assert.equal(run(['vrcx','session'],true,service).code,'INVALID_INPUT')
   for (const cmd of ['session','visits','freshness']) assert.equal(run(['vrcx',cmd],true).code,'INVALID_INPUT')
   assert.equal(query('session','--owner',account).visits,3)
   assert.equal(run(['vrcx','visits','--limit','101'],true).code,'INVALID_INPUT')
@@ -127,17 +201,25 @@ try {
   await client.query('alter table vrcx_sakura_dataset.changes rename to unavailable')
   assert.equal(run(['vrcx','session'],true).code,'PLUGIN_DATABASE_READ')
   run(['plugin','disable','vrcx'])
+  if (service) assert.equal(run(['vrcx','session'],true,service).code,'UNKNOWN_COMMAND')
   assert.equal(run(['plugin','info','vrcx']).permissionsApproved,false)
   assert.equal(run(['vrcx','session'],true).code,'UNKNOWN_COMMAND')
   const enable = ['plugin','enable','vrcx']
   assert.equal(run(enable,true).code,'PLUGIN_APPROVAL_REQUIRED')
   const preview = run([...enable,'--dry-run'])
   run([...enable,'--accept-plan',preview.planDigest])
+  if (service) assert.equal(run(['vrcx','session'],true,service).code,'FORBIDDEN')
+  if (service) {
+    const off=['mcp','pair','reports','off']
+    const revoked=run([...off,'--accept-plan',run([...off,'--dry-run']).planDigest])
+    assert.equal(revoked.pairing.state,'revoked')
+    assert.equal(run(['auth','whoami'],true,service).code,'AUTH_INVALID_TOKEN')
+  }
   run(['plugin','remove','vrcx'])
   assert.equal(run(install,true).code,'PLUGIN_APPROVAL_REQUIRED')
-  console.log('PASS: isolated PostgreSQL, four standalone commands, approval, identity, disable, re-enable and removal')
+  console.log(JSON.stringify({postgres:true,signed,pairing:signed,commands:4,approval:true,identity:true,disabled:true,reenabled:true,removed:true}))
 } finally {
   await client?.end()
-  if (started) tool('pg_ctl',['-D',cluster,'-w','-t','30','-m','fast','stop'])
+  if (started || existsSync(join(cluster,'postmaster.pid'))) tool('pg_ctl',['-D',cluster,'-w','-t','30','-m','fast','stop'])
   if (!existsSync(join(cluster,'postmaster.pid'))) rmSync(root,{recursive:true,force:true,maxRetries:3})
 }

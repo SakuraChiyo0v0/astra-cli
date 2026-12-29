@@ -1,4 +1,5 @@
 /** 仅由 verify-upgrade-postgres.mjs --containers 调用。镜像只包含当前 runner 的 Node 和动态库。 */
+import cliPackage from '../package.json' with { type: 'json' }
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -15,6 +16,8 @@ import {
   statSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+
+const hostVersion = cliPackage.version
 
 export function runtimeLibraries(output) {
   const files = new Set()
@@ -259,7 +262,7 @@ export async function verifyContainers(options) {
   }
   const old = join(root, 'previous.mjs')
   copyFileSync(stub, old)
-  cpSync(join(pack, 'releases', '2.3.1'), join(target, 'releases', '2.3.1'), {
+  cpSync(join(pack, 'releases', hostVersion), join(target, 'releases', hostVersion), {
     recursive: true,
     errorOnExist: true,
     force: false,
@@ -299,7 +302,7 @@ export async function verifyContainers(options) {
     assert.notEqual(a.pid, b.pid)
     assert.equal(a.cli('version').version, '0.93.0')
     activate(a.upgrade(['--service-read', 'allow']), next)
-    assert.equal(b.cli('version').version, '2.3.1')
+    assert.equal(b.cli('version').version, hostVersion)
     verify(a)
     verify(b)
     blocked(b)

@@ -38,7 +38,11 @@ export interface Command {
   /** 仅本机 owner。MCP 即使有通配授权也不能调用。 */
   localOnly?: boolean
   /** 仅由宿主生成，不能从 commands.json 声明。 */
-  provider?: { pluginId: string; generation: number; digest: string; serviceRead: boolean; trustedEligible?: boolean }
+  provider?: {
+    pluginId: string; generation: number; digest: string; serviceRead: boolean
+    trustedEligible?: boolean; summaryOnly?: boolean
+    assistant?: 'public' | 'personal' | 'execute'
+  }
   run: (ctx: CommandContext) => Promise<CommandResult>
 }
 

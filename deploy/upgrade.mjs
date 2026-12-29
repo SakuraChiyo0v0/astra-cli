@@ -25,11 +25,16 @@ import {
 import { hostname, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
+import { isDeepStrictEqual, parseArgs } from 'node:util'
 
-const version = '2.3.1',
+const version = '2.4.0',
   prior = '0.93.0'
-// 已签发的 2.0.0 主程序。原始迁移收据保留，回退只切入口。
+// 已签发的 2.x 主程序。原始迁移收据保留，回退只切入口。
+const host231 = {
+  version: '2.3.1',
+  stub: 'f9b9621a03d5d7541f5bfbc8f2f187cc4cf5e30e8b0cf0dd395a411ac7161f51',
+  tree: '2c208117a1f0f63939b34f8c87ee7364623383097d7f191ade1454c2d69b0fa1',
+}
 const host230 = {
   version: '2.3.0',
   stub: 'ec0b453a6aeafe5df623df97d8f493b547aa76d6b20019fa53d5072cde732b3f',
@@ -348,18 +353,20 @@ const approvedUpdates = new Map([
 export function verifyRetainedPackages(doctor, mode, expected) {
   const { legacy, preset, sequence, fromV2 } = mode
   const items = doctor.items
-  const music = mode.updated && [host220.version, host221.version, host230.version].includes(mode.prior) &&
-    items.some(i => i.id === 'bili-music-sync' && i.signedAtSequence >= 6)
   check(
     doctor.healthy &&
-      items.length === (preset === 'full' ? (music ? 29 : 28) : 0) &&
+      (mode.updated || items.length === (preset === 'full' ? 28 : 0)) &&
       items.every((i) => i.active && i.enabled) && new Set(items.map(i => i.id)).size === items.length,
     'UPGRADE_BLOCKED',
   )
   if (mode.updated) {
     const proof = doctor.updates
+    const current = items.map(({id,version,sha256,enabled,signedAtSequence}) =>
+      ({id,version,sha256,enabled,signedAtSequence}))
     check(fromV2 && preset === 'full' && doctor.generation > 1 && proof &&
-      proof.initial.length === 28 && pkgStamp(proof.initial) === expected &&
+      Array.isArray(proof.initial) && proof.initial.length > 0 && pkgStamp(proof.initial) === expected &&
+      proof.initial.every(p => items.some(i => i.id === p.id)) &&
+      isDeepStrictEqual(proof.final, current) &&
       proof.initialIndex === mode.initialIndex && digest(proof.historyDigest) && digest(proof.latestIndex) &&
       items.every(i => i.source === 'stable' && i.signedAtSequence >= sequence &&
         i.signedAtSequence <= proof.latestSequence), 'UPGRADE_BLOCKED')
@@ -472,15 +479,16 @@ function upgrade(args, trial) {
     active = before === doc.stubSha256
   const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
   // 原始收据可能仍为 2.0.0。入口与已保存的回退副本决定直接来源版本。
-  const installed = [host200, host210, host220, host221, host230].find(h => h.version === record?.version)
+  const priorHosts = [host231, host230, host221, host220, host210, host200]
+  const installed = priorHosts.find(h => h.version === record?.version)
   const fromV2 = Boolean(installed)
-  const previousHost = [host230, host221, host220, host210, host200].find(h =>
+  const previousHost = priorHosts.find(h =>
     active ? stat(join(plugins, 'entry-' + h.version + '.mjs')) : before === h.stub)
   if (fromV2) check(previousHost && previousHost.version >= installed.version, 'UPGRADE_INELIGIBLE')
   const updated = Boolean(opts['updated-plugins'])
   const musicSchedule = Boolean(opts['retain-music-schedule'])
-  if (musicSchedule) check(updated && [host220, host221, host230].includes(previousHost), 'UPGRADE_INELIGIBLE')
-  const binding = join(plugins, 'upgrade-2.3.1-plugins.json')
+  if (musicSchedule) check(updated && [host220, host221, host230, host231].includes(previousHost), 'UPGRADE_INELIGIBLE')
+  const binding = join(plugins, 'upgrade-' + version + '-plugins.json')
   if (updated) check(fromV2 && record.preset === 'full' && !rebind, 'UPGRADE_INELIGIBLE')
   if (!updated && !rebind) check(!stat(binding), 'UPGRADE_BLOCKED')
   const previous = fromV2 && before === previousHost.stub
@@ -594,6 +602,11 @@ function upgrade(args, trial) {
   function verifyBinding(health, items, receiptData) {
     if (!updated) return
     const proof = health.updates
+    // 新插件也必须能由回退入口读取。复用已验树的原宿主校验 SDK、开关和依赖，不执行插件。
+    const priorHealth = cli(entry(release(target, previousHost.version)), home, 'plugin', 'doctor')
+    check(priorHealth.healthy && priorHealth.generation === health.generation &&
+      priorHealth.items.every(i => i.active && i.enabled) && pkgStamp(priorHealth.items) === pkgStamp(items),
+      'UPGRADE_BLOCKED')
     const seal = JSON.stringify({
       prior: previousHost.version, setupDigest, receipt: fingerprint(receiptData),
       generation: health.generation, history: proof.historyDigest, packages: pkgStamp(items),

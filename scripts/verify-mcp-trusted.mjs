@@ -20,7 +20,7 @@ process.env.ASTRA_DB_URL = 'sqlite:' + join(home, 'test.db')
 const entry = resolve(import.meta.dirname, '../dist/astra.mjs')
 function invoke(args, token) {
   const env = token ? { ...process.env, ASTRA_TOKEN: token } : process.env
-  const r = spawnSync(process.execPath, [entry, ...args], { env, encoding: 'utf8', timeout: 20000 })
+  const r = spawnSync(process.execPath, [entry, ...args], { env, encoding: 'utf8', timeout: 20000, windowsHide:true })
   assert.ok(r.stdout, r.error?.message || 'CLI 未返回 JSON')
   return JSON.parse(r.stdout)
 }
@@ -34,6 +34,33 @@ try {
   const install = ['plugin', 'install', '--offline', offline, '--preset', 'full', '--service-read', 'allow']
   const preview = owner(...install, '--dry-run')
   owner(...install, '--accept-plan', preview.planDigest)
+  // 用实际签名包核对三种用途、范围缩减、服务身份限制和撤回，不执行下载。
+  const access = ['plugin', 'access', 'fixture-reader']
+  const configure = (...options) => {
+    const plan = owner(...access, ...options, '--dry-run')
+    assert.equal(plan.applied, false)
+    const result = owner(...access, ...options, '--accept-plan', plan.planDigest)
+    assert.ok(result.exists && result.applied)
+    return result
+  }
+  assert.equal(owner(...access).exists, false)
+  const pub = configure('public')
+  assert.ok(pub.linked && pub.grants.includes('weather') && pub.grants.includes('bili.search'))
+  assert.ok(!pub.grants.includes('github.library') && !pub.grants.includes('bili.history.search'))
+  const personal = configure('personal')
+  assert.ok(personal.grants.includes('bili.history.search') && personal.grants.includes('github.library'))
+  assert.ok(!personal.grants.includes('music.get') && !personal.grants.includes('mcp.trusted'))
+  const reader = owner('auth', 'token', 'create', 'fixture-reader').token
+  assert.ok(reader)
+  assert.equal(invoke(['plugin','trust','official'],reader).error?.code,'FORBIDDEN')
+  assert.equal(invoke([...access,'off'],reader).error?.code,'FORBIDDEN')
+  assert.equal(owner('plugin','trust').mode,'strict')
+  assert.deepEqual(configure('personal','--only','bili.history.search').grants,['bili.history.search'])
+  const { checks } = owner(...access,'--only','bili.history.search,weather')
+  assert.deepEqual(checks.map(c=>c.reason),['visible','exactGrantRequired'])
+  assert.deepEqual(configure('execute','--only','music.get').grants,['mcp.cli','mcp.trusted','music.get'])
+  assert.equal(configure('off').linked,false)
+  assert.deepEqual(owner(...access).visible,[])
   owner('auth', 'role', 'add', 'desktop')
   const grants = ['mcp.cli', 'mcp.trusted', 'help', 'music.template', 'bili.subscribe.list', 'music.get', 'bili.get',
     'bili.history.sync', 'steam.library', 'lol.stats', 'music.search', 'auth.role.grant', 'mcp.identity-admin', 'plugin.install']

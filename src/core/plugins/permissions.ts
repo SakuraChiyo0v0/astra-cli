@@ -1,4 +1,9 @@
 import { z } from 'zod'
+import { isDeepStrictEqual } from 'node:util'
+import { sessionQueries } from './session-report.ts'
+import { approvalFor } from './access.ts'
+import type { PackageInfo } from './package.ts'
+import { cachedStable, checkPin } from './registry.ts'
 import { dbUrl, openDatabase } from '../db/index.ts'
 import { AstraError, invalidInput } from '../errors.ts'
 import { currentIdentity } from '../identity.ts'
@@ -96,6 +101,41 @@ export function ownerReader(base: Snapshot, pin: Installed, manifest: Manifest, 
       throw new AstraError('FORBIDDEN', '读取数据需要本机文件 owner 和当前包的明确授权')
   }
   check()
+  return databaseReader(allowed,check,signal)
+}
+
+// 服务身份只能消费审核过的固定投影，不持有 ownerReader，也不能传入自己的 SQL 或查询结构。
+export function sessionReader(base: Snapshot, pin: Installed, metadata: Map<string, PackageInfo>, signal: AbortSignal, version:string): DatabaseReader {
+  const manifest = metadata.get(pin.id)!.manifest
+  const grant=permissionKey(pin,manifest)
+  function check() {
+    signal.throwIfAborted()
+    const who=currentIdentity()
+    const live=snapshot()
+    if (live.generation!==base.generation) stale()
+    const approval=approvalFor(pin.id,live.body.packages,metadata)
+    if (who.kind!=='service' || !who.pluginScopes?.includes('vrcx.session') || pin.id!=='vrcx' ||
+        !pin.enabled || !approval || live.body.serviceApprovals?.[pin.id]!==approval ||
+        live.body.permissionApprovals?.[pin.id]!==grant ||
+        !live.body.packages.some(p=>isDeepStrictEqual(p,pin)))
+      throw new AstraError('FORBIDDEN','未获准读取游玩摘要')
+  }
+  check()
+  checkPin(pin,version,{known:cachedStable(pin.signedAtSequence!)})
+  const reader=databaseReader(manifest.permissions!,check,signal)
+  return Object.freeze({
+    async read(input:unknown) {
+      const fixed=sessionQueries()
+      if (!isDeepStrictEqual(input,fixed)) throw new AstraError('FORBIDDEN','仅可读取默认会话摘要')
+      const {results,checkedAt}=await reader.read(fixed)
+      const [accounts,visits]=results
+      if (accounts!.length>1) throw invalidInput('多个账号不能混算，请由本机所有者查询')
+      return {checkedAt,results:[accounts!.map(()=>({})),visits!.map(({at,ms})=>({at,ms}))]}
+    },
+  })
+}
+
+function databaseReader(allowed:readonly string[], check:()=>void, signal:AbortSignal): DatabaseReader {
   return Object.freeze({
     async read(input: unknown) {
       check()

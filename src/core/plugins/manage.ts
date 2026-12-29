@@ -1,4 +1,5 @@
 import { permissionKey } from './permissions.ts'
+import { canRenew, configureTrust, official, personalMode, confirmPlan, stableOrigin } from './personal.ts'
 import { retain, retainedJobs, retainedStatus, validatePrior } from './legacy.ts'
 import { approvalFor, publicReads, activeReads } from './access.ts'
 import { isJobDomain, pendingDomainJobs, protectDomainJobs } from './domain-jobs.ts'
@@ -90,8 +91,51 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
   if (identity.kind !== 'owner' || identity.source !== 'file') {
     throw new AstraError('FORBIDDEN', '插件管理仅允许使用本机 owner 身份', { exitCode: 2 })
   }
+  if (['new','dev','test'].includes(action)) return (await import('./workspace.ts')).workspace(action,ctx)
+  if (action === 'access' || action === 'pair') {
+    const { profile } = await import('./profile.ts')
+    const { commandPool } = await import('../registry.ts')
+    const { scopeOf } = await import('../auth.ts')
+    const base = snapshot()
+    const { metadata, blocked } = inspect(base.body,host)
+    const reviewed = new Set(serviceCommands.map(scopeOf))
+    for (const [id,info] of metadata)
+      for (const name of publicReads(id,info,base.body.packages.find(p=>p.id===id))) reviewed.add(scopeOf(name))
+    const data = await profile(ctx, await commandPool(), base, reviewed, [...blocked.keys()], action === 'pair')
+    if (action === 'pair' && data.mode === 'status') {
+      const { service, exists, linked, grants, allowlist, pairing, notice } = data
+      const hint=pairing?.state==='active'
+        ? '调整命令用 astra plugin access '+service+'，断开设备用 astra mcp pair '+service+' off'
+        : exists && !pairing
+          ? '已有同名服务。调整权限用 astra plugin access '+service+'，首次配对请换一个设备名'
+          : '可从公开查询开始预览 astra mcp pair '+service+' public --dry-run'
+      return { data: { service, exists, linked, grants, allowlist, pairing, notice, hint,
+        ...('checks' in data ? {checks:data.checks} : 'visible' in data ? {visible:data.visible,approvalRequired:data.approvalRequired} : {}) } }
+    }
+    if (data.mode === 'status' && 'checks' in data) {
+      const { service, exists, allowlist, checks } = data
+      return { data: { service, exists, allowlist, checks } }
+    }
+    if (data.mode === 'status' && 'visible' in data) {
+      const { service, exists, linked, manualRoles, grants, allowlist, visible, approvalRequired, disabled, blocked } = data
+      return { data: { service, exists, linked, manualRoles, grants, allowlist, visible, approvalRequired, disabled, blocked } }
+    }
+    return { data }
+  }
+  const result = await manageOnce(action, ctx, host)
+  if (result.confirm === undefined) return result
+  const accepted = await manageOnce(action, {
+    ...ctx, values: { ...ctx.values, 'accept-plan': result.confirm },
+  }, host)
+  if (accepted.confirm !== undefined) stale()
+  return accepted
+}
+
+async function manageOnce(action: string, ctx: CommandContext, host: Host) {
+  const identity = currentIdentity()
   const { values, positionals } = ctx
   const arg = positionals[0] ?? ''
+  if (action === 'trust') return { data: configureTrust(arg) }
   if (action === 'search') {
     const index = await openIndex(values.offline, values['dry-run'] === true, ctx.signal)
     const packages = index.packages
@@ -135,7 +179,7 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
     } : {}),
     active: p.enabled && !blocked.has(p.id),
     ...(p.id === 'bili' ? { serviceRead: !!body.biliService && body.biliService === serviceKey(body.packages) } :
-        publicReads(p.id,metadata.get(p.id)).length ? {serviceRead:activeReads(p.id,body,metadata).length>0}:{}),
+        publicReads(p.id,metadata.get(p.id),p).length ? {serviceRead:activeReads(p.id,body,metadata).length>0}:{}),
     issue: blocked.get(p.id) ?? null,
   })
   if (action === 'list') return { data: { generation, items: body.packages.map(show), retired: body.retired, ...(body.retained?{retained:{version:body.retained.version,count:body.retained.records.length}}:{}) } }
@@ -189,6 +233,12 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
   const retired = new Set(body.retired)
   const issues = new Map([...blocked].filter(([id]) => !metadata.has(id)))
   const needsApproval: string[] = []
+  const personal = personalMode()
+  const trusted = personal && official(index)
+  const renewed: string[] = []
+  const verifyOrigin = stableOrigin(host.version)
+  const compatibleUpdate = (id: string) => trusted && action === 'update' && !blocked.has(id) &&
+    canRenew(id, { pins, metadata }, { pins: next, metadata: nextMeta }, verifyOrigin)
   const source = index
     ? {
         name: index.source,
@@ -258,12 +308,18 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       nextMeta.set(id, item)
       issues.delete(id)
       changes.set(id, item)
-      if (pin.sha256 !== old?.sha256 && (manifest.calls || manifest.state)) {
+      if (manifest.assistant?.execute && pin.sha256 !== old?.sha256 && !compatibleUpdate(id))
+        needsApproval.push(id+' 声明了可委托执行的命令（仍须为独立设备逐项授权）：'+manifest.assistant.execute.join('、'))
+      if (personal && !trusted && pin.sha256 !== old?.sha256)
+        needsApproval.push(id + ' 不在已信任的正式源内，代码以宿主权限运行')
+      if (pin.sha256 !== old?.sha256 && (manifest.calls || manifest.state) && !compatibleUpdate(id)) {
         if (manifest.state) needsApproval.push(id + ' 可写入独立插件状态')
         if (manifest.calls) needsApproval.push(id + ' 可作为本机 owner 调用 ' + manifest.calls.join('、') +
           (manifest.calls.includes('llm chat') ? '（将发送模型请求，可能计费）' : ''))
       }
-      if (manifest.hooks.includes('domain') && pin.sha256 !== old?.sha256) needsApproval.push(id+' 为受信原生域，代码以宿主进程权限访问本机和网络')
+      if (manifest.hooks.includes('domain') && pin.sha256 !== old?.sha256 &&
+          !(trusted && (!old || compatibleUpdate(id))))
+        needsApproval.push(id+' 为受信原生域，代码以宿主进程权限访问本机和网络')
       if (pin.enabled || id === 'bili' || manifest.hooks.includes('domain')) {
         for (const [dep, spec] of Object.entries(manifest.dependencies))
           await add(dep, spec, [...trail, id], false)
@@ -352,30 +408,45 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
   const changedProvider =
     provider &&
     (provider.sha256 !== pins.get('bili')?.sha256 || library?.sha256 !== pins.get('bili-media')?.sha256)
-  if (changedProvider) needsApproval.push('允许 bili 和依赖使用凭据代理、媒体、归档、任务与通知')
+  if (changedProvider && !compatibleUpdate('bili')) needsApproval.push('允许 bili 和依赖使用凭据代理、媒体、归档、任务与通知')
   const policy = values['service-read']
   // 给组合插件批准只读入口不应顺带批准本次自动补装的提供方。
   const root = arg.split('@')[0]!
   const scoped = !values.preset && changes.get(root)?.manifest.calls
-  const requested = [...changes.keys()].filter(id=>(!scoped || id === root) && publicReads(id,nextMeta.get(id)).length>0)
+  const requested = [...changes.keys()].filter(id=>(!scoped || id === root) &&
+    (!nextMeta.get(id)?.manifest.permissions || (official(index) && id===root)) &&
+    (!nextMeta.get(id)?.manifest.assistant || official(index)) &&
+    publicReads(id,nextMeta.get(id),next.get(id)).length>0)
   const appliesBili = !scoped && changes.has('bili') && !!key
   if (policy !== undefined && (!['allow','deny'].includes(String(policy)) || (!appliesBili && !requested.length)))
     throw invalidInput('--service-read 需要本次安装或更新含已审核查询的插件，取值 allow 或 deny')
-  if (key && (appliesBili && policy !== undefined ? policy === 'allow' : key===body.biliService)) result.biliService=key
-  if (result.biliService && result.biliService !== body.biliService)
+  const renewBili = key && key !== body.biliService && body.biliService &&
+    serviceKey(body.packages) === body.biliService && compatibleUpdate('bili')
+  if (key && (appliesBili && policy !== undefined ? policy === 'allow' : key===body.biliService || renewBili)) result.biliService=key
+  if (result.biliService && renewBili) renewed.push('bili')
+  else if (result.biliService && result.biliService !== body.biliService)
     needsApproval.push('允许 service 通过精确权限读取 ' + serviceCommands.join('、'))
   // 升级、依赖变化及移除都会撤销不再匹配的批准。回滚不会恢复已撤销的批准。
   const approvals:Record<string,string>={}
   for (const id of next.keys()) {
     const digest=approvalFor(id,result.packages,nextMeta)
     if (!digest) continue
-    const keep = requested.includes(id) && policy!==undefined ? policy==='allow' : digest===body.serviceApprovals?.[id]
+    const prior = body.serviceApprovals?.[id]
+    const renew = prior && prior !== digest && prior === approvalFor(id,body.packages,metadata) && compatibleUpdate(id)
+    const keep = requested.includes(id) && policy!==undefined ? policy==='allow' : digest===prior || renew
     if (!keep) continue
     approvals[id]=digest
-    if (body.serviceApprovals?.[id]!==digest)
-      needsApproval.push('允许 service 通过精确权限读取 '+publicReads(id,nextMeta.get(id)).join('、'))
+    if (renew) renewed.push(id)
+    else if (prior!==digest)
+      needsApproval.push('允许 service 通过精确权限读取 '+publicReads(id,nextMeta.get(id),next.get(id)).join('、')+
+        (nextMeta.get(id)?.manifest.permissions ? '（只共享最近一次游玩时间和时长摘要，不允许指定账号）' : '')+
+        (nextMeta.get(id)?.manifest.assistant?.personal ? '，其中个人查询：'+nextMeta.get(id)!.manifest.assistant!.personal!.join('、') : ''))
   }
   if (Object.keys(approvals).length) result.serviceApprovals=approvals
+  const revokedReads = Object.keys(body.serviceApprovals ?? {}).filter(id=>!approvals[id])
+  if (body.biliService && !result.biliService) revokedReads.push('bili')
+  if (personal && action === 'update' && policy !== 'deny' && revokedReads.length)
+    needsApproval.push('更新后将停止以下插件的只读共享，需重新核对授权：'+revokedReads.join('、'))
   if (result.packages.length > 256) throw conflict('插件数量超限')
   checkGraph(result, nextMeta, issues)
   for (const [id, issue] of issues) {
@@ -417,6 +488,7 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       action,
       result,
       needsApproval,
+      ...(personal ? { personal, renewed } : {}),
       addedCommands,
       removedCommands,
     }),
@@ -432,6 +504,8 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
     changed,
     planDigest,
     needsApproval,
+    ...(personal ? { trust: trusted ? 'official' : 'strict', renewed } : {}),
+    ...(revokedReads.length ? { revokedReads } : {}),
     addedCommands,
     removedCommands,
     hiddenCommands: removedCommands.length,
@@ -449,6 +523,7 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
         permissionsApprovedAfter: !!result.permissionApprovals?.[id],
       } : {}),
       capabilities: nextMeta.get(id)?.manifest.capabilities ?? null,
+      ...(nextMeta.get(id)?.manifest.assistant ? { assistant: nextMeta.get(id)!.manifest.assistant } : {}),
       dependencies: nextMeta.get(id)?.manifest.dependencies ?? null,
       optionalDependencies: nextMeta.get(id)?.manifest.optionalDependencies ?? {},
       configKeys: nextMeta.get(id)?.manifest.config?.map(k=>k.key) ?? [],
@@ -461,11 +536,15 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
   await checkPending(false)
   if (pending) (await import('./pending.ts')).protectRemoval(retainedJobs('bili',pending,result.retained), removing, replacing)
   if (needsApproval.length && !values['accept-plan']) {
+    if (personal && await confirmPlan(needsApproval,ctx.signal)) {
+      return { confirm: planDigest }
+    }
     throw new AstraError('PLUGIN_APPROVAL_REQUIRED', needsApproval.join('，'), {
       exitCode: 3,
       hint: '先 --dry-run，核对后附 --accept-plan <planDigest>',
     })
   }
+  if (personal !== personalMode()) stale()
   for (const pin of result.packages) {
     if (!pin.enabled || isDeepStrictEqual(pin, pins.get(pin.id))) continue
     const item = changes.get(pin.id)
@@ -488,6 +567,7 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
   if (index?.sequence && knownIndex()?.sha256 !== index.sha256) stale()
   if(values['retain-legacy']!==undefined) validatePrior()
   await checkPending(true)
+  if (personal !== personalMode()) stale()
   const active = changed ? commit(base, result, identity.name, action) : generation
   return { data: { ...plan, generation: active } }
 }

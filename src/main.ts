@@ -24,7 +24,7 @@ import { clearSessions } from './core/sessions.ts'
 import { dbCommands } from './core/db/commands.ts'
 import { libCommands } from './core/db/lib-commands.ts'
 import { identityAdmin, delegatedIdentityAdmin, trustedMode, allowedPatterns, authorize, openAuth, resolveToken, scopeOf } from './core/auth.ts'
-import { botQuery, writeOptions } from './core/plugins/readonly.ts'
+import { botQuery, matchesIntent, writeOptions } from './core/plugins/readonly.ts'
 import { currentIdentity, readToken, setIdentity, setToken } from './core/identity.ts'
 import { checkHandoff, setRoute } from './core/dispatch.ts'
 import { setCommandRegistry } from './core/registry.ts'
@@ -71,7 +71,7 @@ const help: Command = {
       if (identityAdmin(c.name))
         return !c.provider && who.kind === 'service' && who.trustedPluginCommand === 'help' && delegatedIdentityAdmin(c.name, grants)
       if (!c.provider) return true
-      if (!grants.includes(scopeOf(c.name))) return false
+      if (!grants.includes(scopeOf(c.name)) || !matchesIntent(c, grants)) return false
       if (who.kind === 'bot') return c.provider.serviceRead && botQuery(c.name, grants)
       return who.kind === 'service' && (c.provider.serviceRead ||
         (who.trustedPluginCommand === 'help' && !!c.provider.trustedEligible))
@@ -107,7 +107,8 @@ const help: Command = {
             ],
           }
           : {}),
-        commands: visible.map(describeCommand),
+        commands: visible.map(c => describeCommand(!local && c.provider?.summaryOnly
+          ? {...c,options:{},notes:undefined,usage:'astra '+c.name} : c)),
       },
     }
   },
@@ -619,7 +620,7 @@ export async function main(): Promise<number> {
           name: principal.name,
           source: bearer.source,
           tokenId: hit.tokenId,
-          ...((principal.kind === 'service' || principal.kind === 'bot') && routed.command.name === 'help'
+          ...((principal.kind === 'service' || principal.kind === 'bot') && (routed.command.name === 'help' || routed.command.provider?.summaryOnly)
             ? { pluginScopes: await allowedPatterns(auth, principal) }
             : {}),
           readPublicGithub:
@@ -677,6 +678,7 @@ export async function main(): Promise<number> {
           if (
             (principal.kind !== 'service' && !bot) ||
             !routed.command.provider.serviceRead ||
+            !matchesIntent(routed.command, grants) ||
             Object.keys(parsed.values).some(k=>writeOptions.has(k) && parsed.values[k] !== undefined && parsed.values[k] !== false) ||
             !grants.includes(scope)
           )

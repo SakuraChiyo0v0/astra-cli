@@ -10,6 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
 import { allowedPatterns, openAuth, resolveToken, trustedMode } from './core/auth.ts'
+import { isPairedToken } from './core/mcp-pairing.ts'
 import {handoff,targetOf} from './core/dispatch.ts'
 import { pinnedEntry } from './core/entry.ts'
 import { type Command, parseCommandArgs } from './core/command.ts'
@@ -143,7 +144,11 @@ export async function serve(version: string, pool: () => Promise<Command[]>, rou
       active++
       try {
         const who = await resolveToken(db, token)
-        if (!who || who.principal.kind !== 'service' || !acceptsService(principal, who.principal.name)) return stop(401)
+        if (!who || who.principal.kind !== 'service') return stop(401)
+        // 保留原有精确名单。@paired 只匹配本机配对签发的那一枚令牌。
+        if (!acceptsService(principal, who.principal.name) &&
+            !(acceptsService(principal, '@paired') &&
+              await isPairedToken(db,who.principal.id,who.tokenId))) return stop(401)
         const grants = await allowedPatterns(db, who.principal)
         const server = tools(version, permitted(await pool(), grants), route, token, cliMode(grants), shutdown.signal, trustedMode(grants))
         const transport = new StreamableHTTPServerTransport({

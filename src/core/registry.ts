@@ -14,6 +14,9 @@ export function setCommandRegistry(load: () => Promise<Command[]>): void {
   loader = load
 }
 
+/** 供本机权限预览复用当前命令描述，避免再实现一份可见性规则。 */
+export function commandPool() { return loader() }
+
 export async function getCommandRegistry(): Promise<Array<{ name: string; hidden?: boolean }>> {
   return (await loader()).map((c) => ({ name: c.name, ...(c.hidden ? { hidden: true } : {}) }))
 }

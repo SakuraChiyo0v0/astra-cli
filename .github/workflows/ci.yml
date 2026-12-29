@@ -56,7 +56,7 @@ jobs:
           set -euo pipefail
           node dist/astra.mjs version > version-check.json
           node dist/astra.mjs help > help-check.json
-          node -e 'const assert = require("node:assert/strict"); const v=require("./package.json").version; assert.equal(require("./version-check.json").data.version,v); assert.equal(require("./help-check.json").data.commands.length,77); assert.ok(require("node:fs").readFileSync("CHANGELOG.md","utf8").split(/\r?\n/).includes("## "+v))'
+          node -e 'const assert = require("node:assert/strict"); const v=require("./package.json").version; assert.equal(require("./version-check.json").data.version,v); assert.equal(require("./help-check.json").data.commands.length,83); assert.ok(require("node:fs").readFileSync("CHANGELOG.md","utf8").split(/\r?\n/).includes("## "+v))'
       - name: 官方签名资产与实际插件组合
         shell: bash
         run: |
@@ -65,11 +65,12 @@ jobs:
           node scripts/fetch-stable.mjs "$plugins"
           node scripts/verify-profiles.mjs dist/astra.mjs --offline "$plugins"
           node scripts/verify-mcp-trusted.mjs "$plugins"
-          # 版本仍为 2.3.1 时，签发后的每次构建都必须还原同一组字节。
+          # 开发版也构建完整资产。已签发版本必须还原同一组字节。
           version="$(node -p 'require("./package.json").version')"
-          if [[ "$version" == 2.3.1 ]]; then
-            node scripts/release.mjs "$plugins" rebuilt > built.json
-            sha256sum built.json
+          signed_version="$(node -p 'require("./release/cli-payload.json").version')"
+          node scripts/release.mjs "$plugins" rebuilt > built.json
+          sha256sum built.json
+          if [[ "$version" == 2.4.0 || "$version" == "$signed_version" ]]; then
             cmp built.json release/cli-payload.json
             if [[ -f release/release-signature.json ]]; then
               node scripts/verify-release.mjs rebuilt release/release-signature.json
@@ -88,7 +89,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: SakuraChiyo0v0/astra-plugins
-          ref: 2ce111caa36f1447b970a7370088dc5e807c3c0a
+          ref: 50681691f7afcc5e2637f6214e20fcd02e143956
           path: .data/plugin-source
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -123,7 +124,7 @@ jobs:
           mkdir prior
           tar -xzf prior.tar.gz -C prior
           node scripts/verify-retain.mjs prior.tar.gz dist "$RUNNER_TEMP/local-packages/index.json"
-      - name: 正式 2.0.0 共享实例升级与入口回退
+      - name: 正式 2.0.0 和 2.3.x 实例升级、入口回退与签名插件查询
         run: |
           set -euo pipefail
           curl --fail --location --retry 3 --proto '=https' https://github.com/SakuraChiyo0v0/astra-cli/releases/download/v2.0.0/astra-cli-v2.0.0-full.tar.gz -o previous.tar.gz
@@ -131,7 +132,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/astra-host/previous" "$RUNNER_TEMP/astra-host/prior093"
           tar -xzf previous.tar.gz -C "$RUNNER_TEMP/astra-host/previous"
           tar -xzf prior.tar.gz -C "$RUNNER_TEMP/astra-host/prior093"
-          for pair in stable-4/github-1.1.0 stable-5/vr-1.1.0 stable-6/bili-music-sync-1.0.0; do
+          for pair in stable-4/github-1.1.0 stable-5/vr-1.1.0 stable-6/bili-music-sync-1.0.0 stable-7/vrcx-1.0.0; do
             tag="${pair%/*}"
             package="${pair#*/}.tar.gz"
             folder="$RUNNER_TEMP/astra-host/$tag"
@@ -144,7 +145,23 @@ jobs:
           echo "c4351b68b2f008163f3807593f5fc7810ae6ba0f5525c25015bd9d5fbfa1751c  host220.tar.gz" | sha256sum -c
           mkdir "$RUNNER_TEMP/astra-host/host220"
           tar -xzf host220.tar.gz -C "$RUNNER_TEMP/astra-host/host220"
-          ASTRA_TEST_PREVIOUS_HOST="$RUNNER_TEMP/astra-host/previous" node --test tests/upgrade.test.ts
+          for version in 2.3.0 2.3.1; do
+            origin="https://github.com/SakuraChiyo0v0/astra-cli/releases/download/v$version"
+            folder="$RUNNER_TEMP/astra-host/host${version//./}"
+            curl --fail --location --retry 3 --proto '=https' "$origin/astra-cli-v$version-full.tar.gz" -o "host-$version.tar.gz"
+            if [[ "$version" == 2.3.0 ]]; then
+              echo "4f04258b8eac7c682ada5061685b7660f3213fcd4fb4c15c21f4f30d2c5ae5e3  host-2.3.0.tar.gz" | sha256sum -c
+            else
+              echo "6d5177ffa2c57b7ad12f6f76673031a3302894c0ab14e9ebba5af22707864dd3  host-2.3.1.tar.gz" | sha256sum -c
+            fi
+            curl --fail --location --retry 3 --proto '=https' "$origin/release-signature.json" -o "$folder-signature.json"
+            mkdir "$folder"
+            tar -xzf "host-$version.tar.gz" -C "$folder"
+          done
+          ASTRA_TEST_PREVIOUS_HOST="$RUNNER_TEMP/astra-host/previous" \
+          ASTRA_TEST_HOST230="$RUNNER_TEMP/astra-host/host230" \
+          ASTRA_TEST_HOST231="$RUNNER_TEMP/astra-host/host231" node --test tests/upgrade.test.ts
+          node scripts/verify-database-plugin.mjs dist/astra.mjs "$RUNNER_TEMP/astra-host/stable-7"
       - name: 共享执行节点、SQLite 和 PostgreSQL
         run: |
           set -euo pipefail
@@ -152,6 +169,8 @@ jobs:
           node scripts/verify-domain-jobs.mjs dist/astra.mjs "$RUNNER_TEMP/local-packages/index.json" "$RUNNER_TEMP" .data/plugin-source --with-postgres
       - name: HTTPS 和 WebSocket 升级监听器的单次信号停服
         run: node scripts/verify-mcp-stop.mjs dist/astra.mjs
+      - name: 新插件声明和 HTTPS 配对、用途变更、撤销
+        run: node scripts/verify-plugin-pairing.mjs .data/plugin-source
       - name: Bilibili 登录、媒体、调度、HTTPS MCP 与升级
         timeout-minutes: 10
         run: node scripts/verify-bili.mjs "$RUNNER_TEMP/local-packages/index.json" prior/astra.mjs "$RUNNER_TEMP" --with-postgres
@@ -159,7 +178,8 @@ jobs:
         run: |
           set -euo pipefail
           version="$(node -p 'require("./package.json").version')"
-          if [[ -f release/release-signature.json && "$version" == 2.3.1 ]]; then
+          signed_version="$(node -p 'require("./release/cli-payload.json").version')"
+          if [[ -f release/release-signature.json && ( "$version" == 2.4.0 || "$version" == "$signed_version" ) ]]; then
             node scripts/fetch-stable.mjs stable-offline
             node scripts/release.mjs stable-offline rebuilt
             node scripts/verify-upgrade.mjs rebuilt release/release-signature.json prior.tar.gz

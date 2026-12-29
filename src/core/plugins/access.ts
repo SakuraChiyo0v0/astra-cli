@@ -1,6 +1,7 @@
 import { hash } from './format.ts'
 import type { Body, Installed } from './state.ts'
 import type { PackageInfo } from './package.ts'
+import { reportName, reportVersion, sessionAvailable } from './session-report.ts'
 
 // 第一次纳入远端的只读命令必须经过宿主审核。精确角色授权、包审批和 MCP 策略同时生效。
 const allowed = [
@@ -13,7 +14,13 @@ const allowed = [
   'booth search','booth item','booth shop','pixiv search','pixiv info','pixiv rank',
   'douyin hot','douyin info','douyin likes','douyin collects','douyin folders','douyin lists','heybox search','hupu find',
 ]
-export function publicReads(id:string,info:PackageInfo|undefined) {
+export function publicReads(id:string,info:PackageInfo|undefined,pin?:Installed) {
+  if (info?.manifest.assistant) {
+    if (!pin?.enabled || pin.id!==id || (pin.signedAtSequence??0)<3) return []
+    const {public:general=[], personal=[]} = info.manifest.assistant
+    return [...general,...personal].sort()
+  }
+  if (info?.manifest.permissions && sessionAvailable(pin,info)) return [reportName]
   if (!info || info.manifest.permissions || (id!=='beatsaver' && id!=='bili-music-sync' && !info.manifest.hooks.includes('domain'))) return []
   return info.commands.filter(c=>!c.hidden && !c.localOnly)
     .map(c=>[id,...c.path].join(' ')).filter(name=>allowed.includes(name))
@@ -43,7 +50,7 @@ export function trustedEligible(name: string, pin: Installed) {
 
 type Metadata = Map<string,PackageInfo>
 export function approvalFor(id:string,pins:Installed[],metadata:Metadata) {
-  const reads=publicReads(id,metadata.get(id))
+  const reads=publicReads(id,metadata.get(id),pins.find(p=>p.id===id))
   if (!reads.length) return
   const seen = new Set<string>()
   const closure: string[][]=[]
@@ -57,11 +64,13 @@ export function approvalFor(id:string,pins:Installed[],metadata:Metadata) {
     for (const dependency of Object.keys({...meta.dependencies,...meta.optionalDependencies}).sort()) add(dependency)
   }
   add(id)
-  return hash(JSON.stringify([reads,closure]))
+  const assistant=metadata.get(id)?.manifest.assistant
+  if (assistant) return hash(JSON.stringify(['assistant/1',assistant,closure]))
+  return hash(JSON.stringify(reads.includes(reportName)?[reads,closure,reportVersion]:[reads,closure]))
 }
 
 export function activeReads(id:string,body:Body,metadata:Metadata) {
   const grant=body.serviceApprovals?.[id]
   if (!grant || grant!==approvalFor(id,body.packages,metadata)) return []
-  return publicReads(id,metadata.get(id))
+  return publicReads(id,metadata.get(id),body.packages.find(p=>p.id===id))
 }

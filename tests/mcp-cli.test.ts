@@ -19,7 +19,7 @@ const identityAdmin = [
   'auth principal add', 'auth principal disable', 'auth principal purge', 'auth token create', 'auth token revoke',
 ]
 const expected: string[] = fixture.commands.map((c: { command: string }) => c.command)
-  .filter((name: string) => !['mcp serve','job abandon','job legacy', ...identityAdmin].includes(name) && !name.startsWith('plugin '))
+  .filter((name: string) => !['mcp serve','mcp pair','job abandon','job legacy', ...identityAdmin].includes(name) && !name.startsWith('plugin '))
 const commands: Command[] = []
 for (const entry of await getCommandRegistry()) {
   const hit = await route(entry.name.split(' '))
@@ -54,6 +54,7 @@ test('CLI mode is explicit and still requires individual grants', () => {
   assert.deepEqual(names(['mcp.cli', 'douyin.collects']), ['douyin collects'])
   assert(!names(['*']).includes('db exec'))
   assert(!names(['mcp.cli','*']).includes('mcp serve'))
+  assert(!names(['mcp.cli','mcp.trusted','mcp.identity-admin','mcp.pair','*']).includes('mcp pair'))
   assert(!names(['mcp.cli','*','job.abandon']).includes('job abandon'))
   assert(!names(['mcp.cli','*','job.legacy']).includes('job legacy'))
   assert(!names(['mcp.cli','*']).some(n => n.startsWith('plugin ')))
@@ -110,7 +111,8 @@ test('CLI subprocess supports stdin, large responses and enforces revoked grants
     }
     try {
       const remoteHelp = (await run('help', [])).data.commands
-      assert.deepEqual(remoteHelp, fixture.commands.filter((c: {command:string}) => !['job abandon','job legacy', ...identityAdmin].includes(c.command) && !c.command.startsWith('plugin ')))
+      assert(!remoteHelp.some((c: {command:string}) => c.command === 'mcp pair'))
+      assert.deepEqual(remoteHelp, fixture.commands.filter((c: {command:string}) => !['job abandon','job legacy','mcp pair', ...identityAdmin].includes(c.command) && !c.command.startsWith('plugin ')))
       assert.match((await run('douyin login', [], 'not-a-credential')).error.message, /没从输入里找到/)
       assert.match((await run('douyin login', [])).error.message, /没有内容/)
       assert.equal((await run('config', ['set', 'music.quality', '320k'])).ok, true)

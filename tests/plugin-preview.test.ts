@@ -132,6 +132,57 @@ function setup() {
 }
 const active = () => pluginCommands(snapshot(), host)
 
+test('个人模式只免除正式原生域的重复确认，兼容更新重签共享绑定，撤回后不恢复', async t => {
+  const {tmp,offline,use,run}=setup()
+  t.after(()=>rmSync(tmp,{recursive:true,force:true}))
+  async function weather(version:string) {
+    const manifest=JSON.stringify({schemaVersion:1,apiVersion:1,id:'weather',version,kind:'native',
+      requires:first.ref.requires,entry:'dist/index.mjs',commands:'commands.json',dependencies:{},
+      capabilities:['domain'],hooks:['domain']})
+    const descriptor=JSON.stringify([{path:[],usage:'astra weather',options:{},
+      summary:version==='1.3.0'?'changed':'test',handler:'run0'}])
+    const source='export default {domain(){return '+JSON.stringify(version)+'}}'
+    const tar=pack()
+    const pending=buffer(tar)
+    tar.entry({name:'plugin.json'},manifest)
+    tar.entry({name:'commands.json'},descriptor)
+    tar.entry({name:'dist/index.mjs'},source)
+    tar.finalize()
+    const bytes=gzipSync(await pending)
+    writeFileSync(join(offline,'weather-'+version+'.tar.gz'),bytes)
+    return {...first.ref,id:'weather',version,bytes:bytes.length,sha256:hash(bytes),commandsSha256:hash(descriptor),
+      files:[hash(manifest),hash(descriptor),hash(source)],capabilities:['domain'],
+      url:'https://github.com/'+repository+'/releases/download/weather-v'+version+'/weather-'+version+'.tar.gz'}
+  }
+  const packages=await Promise.all(['1.0.0','1.1.0','1.2.0','1.3.0'].map(weather))
+  use(3,[],{channel:'stable',packages})
+  await assert.rejects(run('install','weather@1.0.0',{offline}),{code:'PLUGIN_APPROVAL_REQUIRED'})
+  await run('trust','official')
+  await run('install','weather@1.0.0',{offline})
+  assert.equal(active()[0]?.provider?.serviceRead,false)
+  const opts={offline,'service-read':'allow'}
+  await assert.rejects(run('update','weather@1.0.0',opts),{code:'PLUGIN_APPROVAL_REQUIRED'})
+  const plan=await run('update','weather@1.0.0',{...opts,'dry-run':true})
+  assert.ok('planDigest' in plan)
+  await run('update','weather@1.0.0',{...opts,'accept-plan':plan.planDigest})
+  const grant=snapshot().body.serviceApprovals?.weather
+  assert.ok(grant)
+  await run('update','weather@1.1.0',{offline})
+  assert.notEqual(snapshot().body.serviceApprovals?.weather,grant)
+  assert.equal(active()[0]?.provider?.serviceRead,true)
+  const incompatible=await run('update','weather@1.3.0',{offline,'dry-run':true})
+  assert.ok('revokedReads' in incompatible)
+  assert.deepEqual(incompatible.revokedReads,['weather'])
+  assert.match(incompatible.needsApproval.join(' '),/停止.*共享/)
+  await assert.rejects(run('update','weather@1.3.0',{offline}),{code:'PLUGIN_APPROVAL_REQUIRED'})
+  assert.equal(active()[0]?.provider?.serviceRead,true)
+  await run('update','weather@1.1.0',{offline,'service-read':'deny'})
+  await run('update','weather@1.2.0',{offline})
+  assert.equal(active()[0]?.provider?.serviceRead,false)
+  await run('trust','strict')
+  assert.equal(snapshot().body.serviceApprovals?.weather,undefined)
+})
+
 test('签名包必须覆盖安装后的入口和清单，拒绝任意缺少文件摘要的归档', async (t) => {
   const { tmp, offline, use, run } = setup()
   t.after(() => rmSync(tmp, { recursive: true, force: true }))

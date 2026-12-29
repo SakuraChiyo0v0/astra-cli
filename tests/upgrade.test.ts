@@ -30,9 +30,9 @@ function prepare(offline?: string) {
     home = join(root, '状态')
   const signature = join(root, 'release-signature.json')
   const upgrade = join(pack, 'upgrade.mjs')
-  const base = join(pack, 'releases', '2.3.1')
+  const base = join(pack, 'releases', '2.4.0')
   mkdirSync(pack)
-  cpSync(resolve('dist/releases/2.3.1'), base, { recursive: true })
+  cpSync(resolve('dist/releases/2.4.0'), base, { recursive: true })
   cpSync(resolve('dist/astra.mjs'), join(pack, 'astra.mjs'))
   const script = readFileSync('deploy/upgrade.mjs', 'utf8')
   assert.ok(script.includes(PREVIEW_ROOT.spki))
@@ -45,11 +45,11 @@ function prepare(offline?: string) {
   const payload = Buffer.from(
     JSON.stringify({
       repository: 'SakuraChiyo0v0/astra-cli',
-      version: '2.3.1',
+      version: '2.4.0',
       assets: {
         'upgrade.mjs': sum(upgrade),
-        'astra-cli-v2.3.1.tar.gz': hash('summary'),
-        'astra-cli-v2.3.1-full.tar.gz': hash('full'),
+        'astra-cli-v2.4.0.tar.gz': hash('summary'),
+        'astra-cli-v2.4.0-full.tar.gz': hash('full'),
         SHA256SUMS: hash('sha'),
       },
       coreTree: hash(names.map((n) => sum(join(base, n)) + '  ' + n + '\n').join('')),
@@ -98,7 +98,7 @@ test('独立升级器校验签名和目标，拒绝陈旧计划，新实例显�
   run(['--accept-plan', hash('stale')], 'UPGRADE_STALE')
   assert.ok(!existsSync(home) && !existsSync(target))
   const result = run(['--accept-plan', plan.planDigest])
-  assert.equal(result.active, '2.3.1')
+  assert.equal(result.active, '2.4.0')
   assert.equal(sum(join(target, 'astra.mjs')), sum(join(pack, 'astra.mjs')))
   const token = sum(join(home, 'token'))
   run(['--dry-run', '--rollback'], 'UPGRADE_INELIGIBLE')
@@ -133,7 +133,7 @@ test('安装目录拒绝链接和重叠路径', (t) => {
 
 // 真实 2.0.0 升级器只认正式签名。新宿主仍用本测试的隔离密钥，绝不改写发行目录。
 if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
-  test('共享只读实例从 0.93.0 经 2.0.0 升到 2.3.1，保留插件收据并可回退', t => {
+  test('共享只读实例从 0.93.0 经 2.0.0 升到 2.4.0，保留插件收据并可回退', t => {
     const previous = resolve(process.env.ASTRA_TEST_PREVIOUS_HOST!)
     const sig = resolve('release/v2.0.0-signature.json')
     const { root, target, home, run, base, pack } = prepare(join(previous, 'plugins'))
@@ -161,8 +161,8 @@ if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
     const saved = readFileSync(stub)
     const opt = [...switches, '--prepare-only']
     run([...opt, '--dry-run'], 'UPGRADE_INELIGIBLE')
-    cpSync(base, join(target, 'releases', '2.3.1'), { recursive: true })
-    for (const [action, expected] of [['', '2.3.1'], ['--rollback', '2.0.0'], ['--resume', '2.3.1']] as const) {
+    cpSync(base, join(target, 'releases', '2.4.0'), { recursive: true })
+    for (const [action, expected] of [['', '2.4.0'], ['--rollback', '2.0.0'], ['--resume', '2.4.0']] as const) {
       const flags = action ? [...opt, action] : opt
       const plan = run([...flags, '--dry-run'])
       assert.equal(plan.prior, '2.0.0')
@@ -239,6 +239,50 @@ if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
     run([...withMusic, '--rollback', '--dry-run'], 'UPGRADE_BLOCKED')
     writeFileSync(join(target, 'releases', '2.2.0', 'extra.mjs'), 'modified')
     run([...updated, '--rollback', '--dry-run'], 'UPGRADE_INTEGRITY')
+  })
+}
+
+for (const [hostDir, oldVersion, digest] of [
+  [process.env.ASTRA_TEST_HOST230, '2.3.0', '302f82525076b414ed9988988655d6427b2646fe6a85f8549d063b0e52c3cc5a'],
+  [process.env.ASTRA_TEST_HOST231, '2.3.1', '6c46ffba57a8b88f45a91b0b1bdba00c39e49fc917312e9d47a530da32cefd52'],
+] as const) {
+  if (!hostDir) continue
+  test('正式 '+oldVersion+' 的完整实例追加两个签名插件，升级、回退及恢复不改插件和身份', t=>{
+    const host=resolve(hostDir)
+    const {root,target,home,run}=prepare(join(host,'plugins'))
+    t.after(()=>rmSync(root,{recursive:true,force:true,maxRetries:3}))
+    const prior=join(host,'upgrade.mjs')
+    assert.equal(sum(prior),digest)
+    const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ASTRA_|PG|NODE_OPTIONS)/i.test(k)))
+    function invoke(file:string,...args:string[]) {
+      const proc=spawnSync(process.execPath,[file,...args],{encoding:'utf8',windowsHide:true,timeout:60000,
+        env:{...env,HOME:root,USERPROFILE:root,ASTRA_HOME:home}})
+      const result=JSON.parse(proc.stdout)
+      assert.ok(!proc.status && result.ok,result.error?.code)
+      return result.data
+    }
+    const install=['--signature',join(host,'..','host'+oldVersion.replaceAll('.','')+'-signature.json'),'--target',target,'--home',home,'--preset','full']
+    invoke(prior,...install,'--accept-plan',invoke(prior,...install,'--dry-run').planDigest)
+    const entry=join(target,'astra.mjs')
+    assert.equal(invoke(entry,'plugin','list').items.length,28)
+    for(const [name,seq] of [['bili-music-sync',6],['vrcx',7]] as const){
+      const args=['plugin','install',name,'--offline',join(host,'..','stable-'+seq)]
+      invoke(entry,...args,'--accept-plan',invoke(entry,...args,'--dry-run').planDigest)
+    }
+    const baseline=()=>['plugins/registry.sqlite','plugins/upgrade-v2.json','token'].map(p=>sum(join(home,p)))
+    const original=baseline()
+    run(['--dry-run'],'UPGRADE_BLOCKED')
+    for(const [flag,expected] of [['','2.4.0'],['--rollback',oldVersion],['--resume','2.4.0']] as const){
+      const args=flag?['--updated-plugins',flag]:['--updated-plugins']
+      const plan=run([...args,'--dry-run'])
+      assert.equal(plan.packages.length,30)
+      assert.equal(run([...args,'--accept-plan',plan.planDigest]).active,expected)
+      assert.equal(invoke(entry,'version').version,expected)
+      const health=invoke(entry,'plugin','doctor')
+      assert.equal(health.items.length,30)
+      assert.ok(health.healthy)
+      assert.deepEqual(baseline(),original)
+    }
   })
 }
 

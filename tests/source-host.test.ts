@@ -31,7 +31,7 @@ test('源码与默认发行物只登记身份和调度，空白实例命令一�
     ['auth', 'schedule'],
   )
   const core = run(dist, 'help').commands
-  assert.equal(core.length, 77)
+  assert.equal(core.length, 83)
   assert.deepEqual(run(src, 'help').commands, core)
   run(src, 'auth', 'owner-token')
   const keys = (entry: string) => run(entry, 'config').items.map((v: { key: string }) => v.key)

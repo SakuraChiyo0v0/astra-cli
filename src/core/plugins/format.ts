@@ -5,6 +5,7 @@ import path from 'node:path'
 import { z } from 'zod'
 import semver from 'semver'
 import { AstraError } from '../errors.ts'
+import { writeOptions } from './readonly.ts'
 
 export const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
 export function integrity(message: string): never {
@@ -55,6 +56,7 @@ export const manifestSchema = z.object({
   dependencies: z.record(id, range).refine(v => Object.keys(v).length <= 32),
   calls: commandNames,
   exposes: commandNames,
+  assistant: z.object({public:commandNames,personal:commandNames,execute:commandNames}).strict().optional(),
   state: z.literal(true).optional(),
   config: configFields.optional(),
   optionalDependencies: z.record(id, range).refine(v => Object.keys(v).length <= 32).optional(),
@@ -86,10 +88,33 @@ export const commandsSchema = z.array(domainDescriptor.omit({hidden:true,localOn
   path:z.array(id).max(10), options:z.record(id,option.refine(o=>o.valueName !== '')),
 })).max(256)
 export type Descriptors = z.infer<typeof domainCommandsSchema>
+
+// 声明只分类自己已有的普通命令，不提供数据库、账号、后台执行或跨插件调用能力。
+const privateField = /(^|-)(login|logout|auth|token|cookie|password|secret|api-key|worker)(-|$)/
+function validateAssistant(manifest: Manifest, cmds: Descriptors) {
+  const spec = manifest.assistant
+  if (!spec) return
+  const min = semver.minVersion(manifest.requires.astra)
+  if (!min || semver.lt(min,'2.4.0') || manifest.permissions || manifest.hooks.length || manifest.calls ||
+      manifest.exposes || manifest.exports || manifest.state || manifest.config ||
+      manifest.capabilities.some(c=>c!=='http') || trustedDomains.has(manifest.id) || ['bili','bili-media'].includes(manifest.id))
+    integrity('assistant 仅供最低宿主为 2.4.0 或以上的普通命令插件使用')
+  const seen = new Set<string>()
+  for (const [purpose,names] of Object.entries(spec)) for (const full of names ?? []) {
+    const cmd = cmds.find(c => [manifest.id,...c.path].join(' ') === full)
+    if (!cmd || cmd.hidden || cmd.localOnly || seen.has(full) || full.length>80 ||
+        [manifest.id,...cmd.path,...Object.keys(cmd.options)].some(p=>privateField.test(p)) ||
+        (purpose!=='execute' && Object.keys(cmd.options).some(k=>writeOptions.has(k))))
+      integrity('助手命令限本插件内 80 字符以内的非凭据命令，须用途唯一且查询不带写入选项：'+full)
+    seen.add(full)
+  }
+  if (!seen.size) integrity('assistant 需要至少一条明确的命令')
+}
 export function validateCommands(name: string, cmds: Descriptors, manifest?: Manifest) {
   if (!cmds.length && !manifest?.exports?.length) integrity('空插件必须声明库接口')
   const isDomain = manifest?.hooks.includes('domain') === true
   if (manifest) {
+    validateAssistant(manifest,cmds)
     if (manifest.id !== name || manifest.dependencies[name] || manifest.optionalDependencies?.[name])
       integrity('清单标识无效或出现自依赖')
     if (manifest.exposes) {
