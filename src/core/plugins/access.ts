@@ -4,6 +4,7 @@ import type { PackageInfo } from './package.ts'
 
 // 第一次纳入远端的只读命令必须经过宿主审核。精确角色授权、包审批和 MCP 策略同时生效。
 const allowed = [
+  'bili-music-sync status', 'bili-music-sync pending', 'bili-music-sync history',
   'github library','github discover','github monitor',
   'weather','beatsaver search','beatsaver info','beatsaver latest',
   'music search','music info','music charts','music comments',
@@ -13,7 +14,7 @@ const allowed = [
   'douyin hot','douyin info','douyin likes','douyin collects','douyin folders','douyin lists','heybox search','hupu find',
 ]
 export function publicReads(id:string,info:PackageInfo|undefined) {
-  if (!info || (id!=='beatsaver' && !info.manifest.hooks.includes('domain'))) return []
+  if (!info || (id!=='beatsaver' && id!=='bili-music-sync' && !info.manifest.hooks.includes('domain'))) return []
   return info.commands.filter(c=>!c.hidden && !c.localOnly)
     .map(c=>[id,...c.path].join(' ')).filter(name=>allowed.includes(name))
 }
@@ -34,6 +35,7 @@ export function trustedEligible(name: string, pin: Installed) {
   // stable-3 是首个正式发行批次，旧预览包和本地包均不参与可信委托。
   if (!pin.signedAtSequence || pin.signedAtSequence < 3) return false
   if (/^\S+ (login|logout|auth|auth-url|cookie|token)( |$)/.test(name)) return false
+  if (name.startsWith('bili-music-sync ')) return false // 只提供经安装审批的查询，执行留给文件 owner
   if (name.startsWith('github ')) return false // 仍按原来的 GitHub 公开查询策略
   if (name.startsWith('steam idle ') || name.endsWith(' job resume')) return false
   return !adminOnly.has(name) && !nodeOnly.has(name)

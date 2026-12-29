@@ -10,6 +10,7 @@ export function cliMode(grants: string[]) {
 
 export const catalog = new Set(
   `
+bili-music-sync.status bili-music-sync.pending bili-music-sync.history
 version db.ping lib.stats lib.find lib.where job jobs
 github.library github.discover github.monitor
 music.source.test music.search music.info music.have music.get music.charts music.comments music.lyric

@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 
 const target = process.argv[process.argv.indexOf('--target') + 1]
-const dest = join(target, 'releases', '2.1.0')
+const dest = join(target, 'releases', '2.2.0')
 const rename = fs.renameSync
 let attempts = 0
 fs.renameSync = (from, to) => {

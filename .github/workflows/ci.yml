@@ -65,9 +65,9 @@ jobs:
           node scripts/fetch-stable.mjs "$plugins"
           node scripts/verify-profiles.mjs dist/astra.mjs --offline "$plugins"
           node scripts/verify-mcp-trusted.mjs "$plugins"
-          # 版本仍为 2.1.0 时，签发后的每次构建都必须还原同一组字节。
+          # 版本仍为 2.2.0 时，签发后的每次构建都必须还原同一组字节。
           version="$(node -p 'require("./package.json").version')"
-          if [[ "$version" == 2.1.0 ]]; then
+          if [[ "$version" == 2.2.0 ]]; then
             node scripts/release.mjs "$plugins" rebuilt > built.json
             sha256sum built.json
             cmp built.json release/cli-payload.json
@@ -88,7 +88,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: SakuraChiyo0v0/astra-plugins
-          ref: 18edf23262a842cd22e429b2de6e883514ba684c
+          ref: fe1120a86a0d3b773722aaec9e2948c165d62746
           path: .data/plugin-source
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -113,6 +113,7 @@ jobs:
           diff -ru .data/sdk .data/plugin-source/sdk
           npm ci --prefix .data/plugin-source --ignore-scripts --no-audit --no-fund
           npm --prefix .data/plugin-source run pack:local -- "$RUNNER_TEMP/local-packages" --all
+          node scripts/check-composition.mjs "$RUNNER_TEMP/local-packages"
       - name: 验证旧版基线与跨版本任务
         run: |
           set -euo pipefail
@@ -144,7 +145,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(node -p 'require("./package.json").version')"
-          if [[ -f release/release-signature.json && "$version" == 2.1.0 ]]; then
+          if [[ -f release/release-signature.json && "$version" == 2.2.0 ]]; then
             node scripts/fetch-stable.mjs stable-offline
             node scripts/release.mjs stable-offline rebuilt
             node scripts/verify-upgrade.mjs rebuilt release/release-signature.json prior.tar.gz

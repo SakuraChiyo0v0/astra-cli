@@ -244,6 +244,38 @@ test('独立源码目录接入新首词与依赖，拒绝停用被引用的包',
   assert.equal(run(['beatsaver','latest','-n','1']).maps[0].songName,'astra-beatsaver/1.0.1')
 })
 
+test('独立普通插件通过双向声明调用，未开放的命令在预览阶段拒绝',()=>{
+  const directory = join(root,'组合调用')
+  const sdk = JSON.stringify(resolve('src/core/plugins/sdk.ts').replaceAll('\\','/'))
+  const source = join(root,'组合源码')
+  mkdirSync(source)
+  const base = JSON.parse(readFileSync('src/core/plugins/sdk/template/plugin.json','utf8'))
+  function pack(id:string, options:object, commands:string) {
+    writeFileSync(join(source,'plugin.json'),JSON.stringify({...base,id,...options}))
+    writeFileSync(join(source,'plugin.ts'),'import {definePlugin} from '+sdk+'; export default definePlugin(['+commands+'])')
+    build('scripts/pack-plugin.mjs','--source',source,'--out',directory)
+  }
+  pack('labels',{exposes:['labels upper']},`
+    {name:'labels upper',summary:'转换',usage:'astra labels upper',minArgs:1,maxArgs:1,
+      async run(ctx){return {data:ctx.positionals[0].toUpperCase()}}},
+    {name:'labels other',summary:'私有',usage:'astra labels other',async run(){return {data:0}}}
+  `)
+  for(const [id,path] of [['consumer','upper'],['denied','other']] as const)
+    pack(id,{dependencies:{labels:'^1'},calls:['labels '+path]},`
+      {name:'${id}',summary:'组合',usage:'astra ${id}',async run(ctx){
+        return {data:await ctx.services.call('labels ${path}',ctx.positionals)}
+      }}
+    `)
+  const run=cli(join(root,'组合实例'),bin,{ASTRA_PLUGIN_INDEX:join(directory,'index.json')})
+  run(['auth','owner-token'])
+  assert.equal(run(['plugin','install','denied','--dry-run'],2).code,'PLUGIN_CONFLICT')
+  const plan=run(['plugin','install','consumer','--dry-run'])
+  assert.ok(plan.needsApproval.some((s:string)=>s.includes('labels upper')))
+  run(['plugin','install','consumer','--accept-plan',plan.planDigest])
+  assert.equal(run(['consumer','hello world']),'HELLO WORLD')
+  assert.equal(run(['consumer'],2).code,'INVALID_INPUT')
+})
+
 test('两进程提交同一更新预览，只能换代一次', async () => {
   const home = join(root,'并发')
   const run = cli(home)

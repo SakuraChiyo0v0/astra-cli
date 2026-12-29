@@ -81,9 +81,22 @@ node $bin bili info BV17x411w7KC
 
 `backup` 的回执记录插件代、包摘要、配置与文件摘要。SQLite 的 `backup restore` 只在同一实例、收据和业务表结构匹配时恢复业务表，保留恢复前副本和当前的授权、插件、会话、任务、订阅、调度及审计记录。不要在任务执行中恢复。PostgreSQL 的业务库需由数据库工具另行备份与恢复。更多验证及回退限制见 [P4 实施记录](归档/2026-12-28%20Astra%20插件化%20P4.md)。
 
+## 跨插件调用与状态（SDK 1.3，宿主 2.2 起）
+
+普通提供方用 `exposes: ["labels upper"]` 声明本包的公开命令。调用方同时填写 `dependencies: {"labels": "^1.0.0"}` 和 `calls: ["labels upper"]`。要求宿主版本不低于 2.2，并在 release.json 声明 SDK ^1.3.0。命令的参数和 data 是提供方契约，破坏兼容性时升级主版本。
+
+```ts
+const value = await ctx.services.call!('labels upper', ['--', text])
+```
+
+- 宿主管理的原生域和 B 站走审核清单。首批允许 bili collection、bili info（不含 probe）、music search 和 llm chat。模型调用可能收费。普通提供方不可同时声明 calls、state、exports 或 hooks。
+- 宿主在当前代验证直接依赖和可用命令，重新检查文件 owner、执行节点、授权和参数。调用复用目标自己的处理器及取消信号。不会启动新的 CLI。声明 calls 时走命令接口，不注入依赖的 library。
+- 独立状态用 `"state": true`。先调用 `ctx.services.state!.read()` 获取 revision 和 value，再用 `await ctx.services.state!.write(revision, value)` 写入。初始版本 0，空值 null。单插件最多 8 MiB，冲突返回 PLUGIN_STATE_CHANGED。状态保存在插件根目录 documents.sqlite，按插件 ID 分区，停用或移除保留。备份时一并覆盖此文件。
+- 普通插件仍在宿主进程运行。声明和校验不能隔离不可信代码。安装预览会列出接口、依赖和新增授权，回退不能恢复已撤下的调用权限。
+
 ## SDK 与独立发包
 
-主仓维护 [SDK 1.2.0](../src/core/plugins/sdk/CHANGELOG.md)、TestKit 和模板。`npm run sdk:export` 导出 `.data/sdk`。插件仓使用经过核对的快照，构建无需检出主仓。
+主仓维护 [SDK 1.3.0](../src/core/plugins/sdk/CHANGELOG.md)、TestKit 和模板。`npm run sdk:export` 导出 `.data/sdk`。插件仓使用经过核对的快照，构建无需检出主仓。
 
 在插件仓运行 `npm ci --ignore-scripts`、`npm run check` 和 `npm run pack:local -- <空输出目录> bili`。需要完整开发索引时把 `bili` 换为 `--all`。开发包仅用于受控测试，公开分发使用[插件仓发行流程](https://github.com/SakuraChiyo0v0/astra-plugins#readme)，先发布依赖再发布使用方。官方已安装包不可切换到同名开发包。
 

@@ -26,6 +26,13 @@ export type Ref = z.infer<typeof refSchema>
 const nativeCapabilities = ['http', 'session', 'config', 'media', 'storage', 'jobs', 'notify'] as const
 // 原生域持有与宿主相同的系统权限。扩充名单必须经过宿主代码评审。
 export const trustedDomains = new Set(['music', 'media', 'epic', 'steam', 'vr', 'model', 'quark', 'cloud', 'pixiv', 'jm', 'douyin', 'lol', 'heybox', 'hupu', 'llm', 'device', 'x', 'novel', 'comic', 'archive', 'mail', 'weather', 'xianyu', 'booth', 'github'])
+// 只允许经过审核且不创建任务的命令。llm chat 会产生模型用量。
+const callable = new Set(['bili collection', 'bili info', 'music search', 'llm chat'])
+const commandNames = z.array(z.string().max(96).regex(/^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$/))
+    .nonempty().max(32).refine(v => new Set(v).size === v.length).optional()
+export function allowsCall(provider: Manifest, command: string) {
+  return callable.has(command) || provider.exposes?.includes(command) === true
+}
 const hiddenEntrypoints = new Set([
   'steam _login-worker', 'steam _idle-worker', 'douyin fav',
   'music _worker', 'novel _worker', 'comic _worker', 'jm _worker',
@@ -44,6 +51,9 @@ export const manifestSchema = z.object({
   entry: z.literal('dist/index.mjs'), commands: z.literal('commands.json'),
   capabilities: z.array(z.enum([...nativeCapabilities, 'domain'])).max(7).refine(v => new Set(v).size === v.length),
   dependencies: z.record(id, range).refine(v => Object.keys(v).length <= 32),
+  calls: commandNames,
+  exposes: commandNames,
+  state: z.literal(true).optional(),
   config: configFields.optional(),
   optionalDependencies: z.record(id, range).refine(v => Object.keys(v).length <= 32).optional(),
   hooks: z.array(z.enum(['worker','domain'])).max(1),
@@ -80,6 +90,22 @@ export function validateCommands(name: string, cmds: Descriptors, manifest?: Man
   if (manifest) {
     if (manifest.id !== name || manifest.dependencies[name] || manifest.optionalDependencies?.[name])
       integrity('清单标识无效或出现自依赖')
+    if (manifest.exposes) {
+      if (manifest.hooks.length || manifest.calls || manifest.state || manifest.exports || trustedDomains.has(name) ||
+          name === 'bili' || name === 'bili-media' ||
+          manifest.exposes.some(call => !cmds.some(c => [name,...c.path].join(' ') === call)))
+        integrity('普通提供方只可开放自己的无状态命令，不能转授其他能力')
+    }
+    if (manifest.calls || manifest.state) {
+      if (manifest.hooks.length || manifest.exports || name === 'bili' || name === 'bili-media')
+        integrity('组合服务只提供给普通命令插件')
+      for (const command of manifest.calls ?? []) {
+        const provider = command.split(' ')[0]!
+        if (!Object.hasOwn(manifest.dependencies, provider) ||
+            ((trustedDomains.has(provider) || provider === 'bili') && !callable.has(command)))
+          integrity('未声明直接依赖或未审核的跨插件命令：' + command)
+      }
+    }
     if (!isDomain && (manifest.config || manifest.optionalDependencies || manifest.capabilities.includes('domain')))
       integrity('普通插件不支持原生域声明')
     if (isDomain) {

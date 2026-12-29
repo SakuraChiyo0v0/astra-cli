@@ -27,7 +27,7 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const version = '2.1.0',
+const version = '2.2.0',
   prior = '0.93.0'
 // 已签发的 2.0.0 主程序。原始迁移收据保留，回退只切入口。
 const previousHost = {

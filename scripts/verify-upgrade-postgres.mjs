@@ -290,7 +290,7 @@ async function migration() {
     old = sum(stub),
     owner = sum(oldToken),
     url = sum(urlFile)
-  const next = join(pack, 'releases', '2.1.0', 'astra.mjs')
+  const next = join(pack, 'releases', '2.2.0', 'astra.mjs')
   const start = inspect(next).migration
   assert.equal(start.active, 0)
   assert.equal(start.incompatibleJobs, 0)
@@ -311,7 +311,7 @@ async function migration() {
   await sql("update schedules set last_status=null where name='fixture-1'")
   assert.equal(await snapshot(), original)
   const changed = apply(options, preview)
-  assert.equal(changed.active, '2.1.0')
+  assert.equal(changed.active, '2.2.0')
   assert.equal(sum(stub), payload.stubSha256)
   assert.equal(sum(oldToken), owner)
   assert.equal(sum(urlFile), url)
@@ -343,7 +343,7 @@ async function migration() {
   assert.equal(change(['--rollback']).active, '0.93.0')
   assert.equal(sum(stub), old)
   assert.equal(cli('version').version, '0.93.0')
-  assert.equal(change(['--resume']).active, '2.1.0')
+  assert.equal(change(['--resume']).active, '2.2.0')
   assert.equal(sum(stub), payload.stubSha256)
   assert.equal(sum(oldToken), owner)
   assert.equal(sum(urlFile), url)
@@ -380,7 +380,7 @@ async function resume() {
   progress('官方旧执行器只跳过已有合成静音，原调度成功执行 version，其他记录未变，无对外请求或通知')
 }
 try {
-  await unpack(join(assets, 'astra-cli-v2.1.0-full.tar.gz'), pack)
+  await unpack(join(assets, 'astra-cli-v2.2.0-full.tar.gz'), pack)
   await unpack(archive, target)
   await database()
   await seed()

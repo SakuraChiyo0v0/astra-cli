@@ -250,6 +250,11 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       nextMeta.set(id, item)
       issues.delete(id)
       changes.set(id, item)
+      if (pin.sha256 !== old?.sha256 && (manifest.calls || manifest.state)) {
+        if (manifest.state) needsApproval.push(id + ' 可写入独立插件状态')
+        if (manifest.calls) needsApproval.push(id + ' 可作为本机 owner 调用 ' + manifest.calls.join('、') +
+          (manifest.calls.includes('llm chat') ? '（将发送模型请求，可能计费）' : ''))
+      }
       if (manifest.hooks.includes('domain') && pin.sha256 !== old?.sha256) needsApproval.push(id+' 为受信原生域，代码以宿主进程权限访问本机和网络')
       if (pin.enabled || id === 'bili' || manifest.hooks.includes('domain')) {
         for (const [dep, spec] of Object.entries(manifest.dependencies))
@@ -280,6 +285,9 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       const meta = readInstalled(pin, host.version)
       checkNamespace(id, host, [...retired])
       const prior = metadata.get(id)?.manifest.capabilities ?? signedCapabilities(old)
+      const present = metadata.get(id)?.manifest
+      if ((meta.manifest.state && !present?.state) || meta.manifest.calls?.some(c => !present?.calls?.includes(c)))
+        throw conflict('旧包要求当前未授予的组合能力')
       if (meta.manifest.capabilities.some((cap) => !prior.includes(cap))) {
         throw conflict('旧包要求当前未授予的能力')
       }
@@ -325,8 +333,11 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
     (provider.sha256 !== pins.get('bili')?.sha256 || library?.sha256 !== pins.get('bili-media')?.sha256)
   if (changedProvider) needsApproval.push('允许 bili 和依赖使用凭据代理、媒体、归档、任务与通知')
   const policy = values['service-read']
-  const requested = [...changes.keys()].filter(id=>publicReads(id,nextMeta.get(id)).length>0)
-  const appliesBili = changes.has('bili') && !!key
+  // 给组合插件批准只读入口不应顺带批准本次自动补装的提供方。
+  const root = arg.split('@')[0]!
+  const scoped = !values.preset && changes.get(root)?.manifest.calls
+  const requested = [...changes.keys()].filter(id=>(!scoped || id === root) && publicReads(id,nextMeta.get(id)).length>0)
+  const appliesBili = !scoped && changes.has('bili') && !!key
   if (policy !== undefined && (!['allow','deny'].includes(String(policy)) || (!appliesBili && !requested.length)))
     throw invalidInput('--service-read 需要本次安装或更新含已审核查询的插件，取值 allow 或 deny')
   if (key && (appliesBili && policy !== undefined ? policy === 'allow' : key===body.biliService)) result.biliService=key
@@ -409,6 +420,9 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       version,
       enabled,
       sha256,
+      exposes: nextMeta.get(id)?.manifest.exposes ?? [],
+      calls: nextMeta.get(id)?.manifest.calls ?? [],
+      state: !!nextMeta.get(id)?.manifest.state,
       capabilities: nextMeta.get(id)?.manifest.capabilities ?? null,
       dependencies: nextMeta.get(id)?.manifest.dependencies ?? null,
       optionalDependencies: nextMeta.get(id)?.manifest.optionalDependencies ?? {},

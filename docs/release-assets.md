@@ -1,10 +1,10 @@
-# Astra CLI 2.1.0 发行包
+# Astra CLI 2.2.0 发行包
 
 需要 Node.js 24 或更高版本。两种压缩包提供相同的宿主、身份管理、调度和插件管理。完整包另外包含 `stable-3` 的 28 个离线插件包、签名索引和校验表。解压不会安装插件。
 
 ## 先验签，再解压
 
-从 [Astra CLI 官方发布页](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.1.0) 下载两个压缩包、`upgrade.mjs`、`SHA256SUMS` 和 `release-signature.json`，保留原文件名，单独放入空目录 `assets`。仅核对 SHA256SUMS 无法确认签发者。
+从 [Astra CLI 官方发布页](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.2.0) 下载两个压缩包、`upgrade.mjs`、`SHA256SUMS` 和 `release-signature.json`，保留原文件名，单独放入空目录 `assets`。仅核对 SHA256SUMS 无法确认签发者。
 
 在来源可信、与下载版本一致的 Astra CLI 源码目录执行以下命令。假设 `assets` 位于该目录的上一级。验签工具使用源码内置公钥核对四份资产、两个包内的宿主、插件索引和所有插件。它只读取文件，不运行下载的代码。
 
@@ -67,7 +67,7 @@ node ./upgrade.mjs --signature "$signature" --target "$target" --home "$ASTRA_HO
 
 ### 检查实际入口
 
-确认结果中 `data.active` 为 `2.1.0` 且 `data.healthy` 为 `true`。用同一终端从新程序目录核对版本、插件和帮助。后续运行也要指定同一个 `ASTRA_HOME`，再按需恢复服务与调度。状态目录和备份含私密数据，请勿分享。
+确认结果中 `data.active` 为 `2.2.0` 且 `data.healthy` 为 `true`。用同一终端从新程序目录核对版本、插件和帮助。后续运行也要指定同一个 `ASTRA_HOME`，再按需恢复服务与调度。状态目录和备份含私密数据，请勿分享。
 
 ```sh
 node "$entry" --version
@@ -104,8 +104,8 @@ node "$entry" help bili
 
 ## 回退、只读挂载与共享实例
 
-- **入口回退**适用于从 0.93.0 或 2.0.0 升级的实例，回到本次升级的来源版本。先停服并备份，沿用原升级参数，在预览和确认步骤都加 `--rollback`。重新切回 2.1.0 时改用 `--resume` 并重新核对计划。插件清单、开关或注册代号已变化，或有新增可恢复任务时，会拒绝切换。回退只切换程序入口，不撤销业务写入或恢复数据库。
-- **只读程序挂载**仅适用于已预置相同 `releases/2.1.0` 版本目录的旧实例。加 `--prepare-only` 后仍会准备状态和插件，但不会替换程序入口。由部署方核对 `data.activateSha256`，在挂载来源切换到相符的入口，再从实际服务环境验证版本。
+- **入口回退**适用于从 0.93.0 或 2.0.0 升级的实例，回到本次升级的来源版本。先停服并备份，沿用原升级参数，在预览和确认步骤都加 `--rollback`。重新切回 2.2.0 时改用 `--resume` 并重新核对计划。插件清单、开关或注册代号已变化，或有新增可恢复任务时，会拒绝切换。回退只切换程序入口，不撤销业务写入或恢复数据库。
+- **只读程序挂载**仅适用于已预置相同 `releases/2.2.0` 版本目录的旧实例。加 `--prepare-only` 后仍会准备状态和插件，但不会替换程序入口。由部署方核对 `data.activateSha256`，在挂载来源切换到相符的入口，再从实际服务环境验证版本。
 - **多个节点共享状态目录**时，首次操作和后续操作均需指定 `--shared-home`。同一时间只允许绑定的节点执行任务。只有先从外部确认旧容器已离线、没有遗留进程，才可在接管节点使用 `--shared-home --rebind-node` 预览和确认重新绑定。不要让两个执行器同时工作。
 - Linux 节点同时核对 PID 命名空间、系统启动标识和 PID 1 的启动时刻。容器重建或主机重启后，原执行权不会因为同名或编号复用而自动继承。工作节点需要能读取 `/proc/self/ns/pid`、`/proc/sys/kernel/random/boot_id` 和 `/proc/1/stat`。
 - 出现 `UPGRADE_STALE` 时重新预览。`UPGRADE_BUSY` 或 `UPGRADE_BLOCKED` 表示需要检查写入方、任务、身份和插件状态。若校验或切换失败，保留旧版本、原令牌和迁移记录，先检查实际入口和备份，不要强删锁或修改摘要。

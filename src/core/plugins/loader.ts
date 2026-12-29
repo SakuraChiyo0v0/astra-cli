@@ -45,6 +45,8 @@ export function resolveBundle(base: Snapshot, id: string, version: string) {
     const libraries: Record<string, Extension> = Object.create(null)
     let plugin: PluginV1 | undefined
     for (const [name, { manifest, commands, source }] of entries) {
+      // 组合插件通过目标自己的加载路径派发命令。不能把 domain 工厂当作库或暴露传递依赖。
+      if (root.manifest.calls && name !== id) continue
       let entry: PluginV1
       try {
         entry = (await import('data:text/javascript;base64,' + source.toString('base64'))).default

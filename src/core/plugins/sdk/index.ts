@@ -1,7 +1,7 @@
 /** Astra 插件 SDK v1。运行时只使用宿主传入的服务，无宿主私有依赖。 */
 import type { ParseArgsConfig } from 'node:util'
 
-export const SDK_VERSION = '1.2.0'
+export const SDK_VERSION = '1.3.0'
 export const API_VERSION = 1
 type ExitCode = 1 | 2 | 3 | 4 | 5 | 130
 export type OptionSpec = NonNullable<ParseArgsConfig['options']>[string] & { description: string; valueName?: string }
@@ -27,6 +27,13 @@ export interface CommandResult {
 export interface PluginContext extends CommandContext {
   principal: Readonly<{ kind: string; name: string }>
   services: {
+    /** 仅本机文件 owner 可调用清单列出的直接依赖。仅返回命令的 data。 */
+    call?: (command: string, argv: string[]) => Promise<unknown>
+    state?: {
+      read(): { revision: number; value: unknown }
+      /** 乐观并发控制。版本不符时拒绝覆盖。 */
+      write(revision: number, value: unknown): Promise<number>
+    }
     dependencies?: Readonly<Record<string, import('./services.ts').Extension>>
     native?: import('./services.ts').NativeServices
     http: { getJson(url: string, headers?: Record<string, string>): Promise<unknown> }

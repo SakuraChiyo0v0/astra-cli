@@ -3,6 +3,7 @@ import { AstraError } from '../errors.ts'
 import type { Command } from '../command.ts'
 import { pluginContext } from './context.ts'
 import { activeReads, trustedEligible } from './access.ts'
+import { allowsCall } from './format.ts'
 import {resolveBundle} from './loader.ts'
 import {serviceKey,serviceCommands} from './state.ts'
 import { readInstalled, scanInstalled, type PackageInfo } from './package.ts'
@@ -33,6 +34,15 @@ export function checkGraph(body: Body, metadata: Map<string, PackageInfo>, block
     if (trail.includes(id)) return '循环依赖：' + [...trail, id].join(' → ')
     const info = metadata.get(id)
     if (!info) return '缺失 ' + id
+    for (const call of info.manifest.calls ?? []) {
+      const provider = call.split(' ')[0]!
+      const target = metadata.get(provider)
+      if (!target || !allowsCall(target.manifest,call) || !target.commands.some(c => !c.hidden && [provider, ...c.path].join(' ') === call)) {
+        const reason = '缺少依赖命令：' + call
+        blocked.set(id, reason)
+        return reason
+      }
+    }
     for (const [dep, range] of Object.entries(info.manifest.dependencies)) {
       const target = pins.get(dep)
       const issue = !target?.enabled ? '缺少已启用的 ' + dep
@@ -131,6 +141,11 @@ export function pluginCommands(base: Snapshot, host: Host, { metadata, blocked }
           const { plugin, libraries } = await bundle.load()
           const context = pluginContext(ctx, info.manifest.capabilities)
           context.services.dependencies = libraries
+          if (info.manifest.calls || info.manifest.state) {
+            const { compose } = await import('./composition.ts')
+            compose(context, bundle, name, command =>
+              pluginCommands(base, host, { metadata, blocked }).find(c => c.name === command))
+          }
           if (pin.id === 'bili') {
             const { nativeServices } = await import('./native.ts')
             context.services.native = await nativeServices(bundle, name, ctx, libraries)
