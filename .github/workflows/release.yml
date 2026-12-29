@@ -1,18 +1,18 @@
-name: 发布 Astra CLI 2.3.0
+name: 发布 Astra CLI 2.3.1
 on:
   push:
-    tags: ['v2.3.0']
+    tags: ['v2.3.1']
 
 permissions:
   contents: read
 concurrency:
-  group: astra-cli-release-v2.3.0
+  group: astra-cli-release-v2.3.1
   cancel-in-progress: false
 
 jobs:
   build:
     name: 构建和验签 / Ubuntu / Node 24.18.0
-    if: github.repository == 'SakuraChiyo0v0/astra-cli' && github.ref == 'refs/tags/v2.3.0'
+    if: github.repository == 'SakuraChiyo0v0/astra-cli' && github.ref == 'refs/tags/v2.3.1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -30,11 +30,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" == refs/tags/v2.3.0 ]]
+          [[ "$GITHUB_REF" == refs/tags/v2.3.1 ]]
           [[ "$(git rev-parse "$GITHUB_REF^{commit}")" == "$GITHUB_SHA" ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/master
-          [[ "$(node -p 'require("./package.json").version')" == 2.3.0 ]]
+          [[ "$(node -p 'require("./package.json").version')" == 2.3.1 ]]
           git ls-files --error-unmatch release/release-signature.json deploy/upgrade.mjs
           node --check deploy/upgrade.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
@@ -57,10 +57,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          files=(SHA256SUMS astra-cli-v2.3.0-full.tar.gz astra-cli-v2.3.0.tar.gz release-signature.json upgrade.mjs)
+          files=(SHA256SUMS astra-cli-v2.3.1-full.tar.gz astra-cli-v2.3.1.tar.gz release-signature.json upgrade.mjs)
           fingerprint=$(sha256sum --binary "${files[@]}" | sha256sum --binary | cut -d' ' -f1)
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-          echo "artifact=astra-cli-2.3.0-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "artifact=astra-cli-2.3.1-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.seal.outputs.artifact }}
@@ -103,11 +103,11 @@ jobs:
           cmp release/release-signature.json verified-assets/release-signature.json
           node scripts/verify-release.mjs verified-assets verified-assets/release-signature.json
           mkdir extracted
-          tar -xzf verified-assets/astra-cli-v2.3.0-full.tar.gz -C extracted
+          tar -xzf verified-assets/astra-cli-v2.3.1-full.tar.gz -C extracted
           plugins=$(node -p 'require("node:path").resolve("extracted/plugins")')
           node scripts/release.mjs "$plugins" rebuilt
           node scripts/verify-release.mjs rebuilt release/release-signature.json
-          for file in SHA256SUMS astra-cli-v2.3.0-full.tar.gz astra-cli-v2.3.0.tar.gz upgrade.mjs; do
+          for file in SHA256SUMS astra-cli-v2.3.1-full.tar.gz astra-cli-v2.3.1.tar.gz upgrade.mjs; do
             cmp "rebuilt/$file" "verified-assets/$file"
           done
           node scripts/verify-profiles.mjs dist/astra.mjs --offline "$plugins"
@@ -115,7 +115,7 @@ jobs:
   publish:
     name: 核对草稿并发布
     needs: [build, reproduce]
-    if: github.repository == 'SakuraChiyo0v0/astra-cli' && github.ref == 'refs/tags/v2.3.0'
+    if: github.repository == 'SakuraChiyo0v0/astra-cli' && github.ref == 'refs/tags/v2.3.1'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -133,7 +133,7 @@ jobs:
           EXPECTED: ${{ needs.build.outputs.fingerprint }}
         run: |
           set -euo pipefail
-          files=(SHA256SUMS astra-cli-v2.3.0-full.tar.gz astra-cli-v2.3.0.tar.gz release-signature.json upgrade.mjs)
+          files=(SHA256SUMS astra-cli-v2.3.1-full.tar.gz astra-cli-v2.3.1.tar.gz release-signature.json upgrade.mjs)
           [[ "$(find . -mindepth 1 -maxdepth 1 -printf x | wc -c)" == 5 ]]
           for file in "${files[@]}"; do
             [[ -f "$file" && ! -L "$file" && -s "$file" ]]
@@ -141,7 +141,7 @@ jobs:
           [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
           [[ "$(sha256sum --binary "${files[@]}" | sha256sum --binary | cut -d' ' -f1)" == "$EXPECTED" ]]
           # 明确采用二进制读法，再把 GNU 输出的星号规范为清单约定的第二个空格。
-          sha256sum --binary astra-cli-v2.3.0-full.tar.gz astra-cli-v2.3.0.tar.gz upgrade.mjs \
+          sha256sum --binary astra-cli-v2.3.1-full.tar.gz astra-cli-v2.3.1.tar.gz upgrade.mjs \
             | sed 's/ \*/  /' | cmp - SHA256SUMS
       - name: 校验标签和 GitHub 每份资产，再公开发行
         working-directory: verified-assets
@@ -151,9 +151,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag=v2.3.0
+          tag=v2.3.1
           base="repos/$GH_REPO"
-          files=(SHA256SUMS astra-cli-v2.3.0-full.tar.gz astra-cli-v2.3.0.tar.gz release-signature.json upgrade.mjs)
+          files=(SHA256SUMS astra-cli-v2.3.1-full.tar.gz astra-cli-v2.3.1.tar.gz release-signature.json upgrade.mjs)
           verify_tag() {
             local meta
             meta=$(gh api "$base/git/ref/tags/$tag")
@@ -163,23 +163,25 @@ jobs:
             jq -e --arg sha "$GITHUB_SHA" '.object.type=="commit" and .object.sha==$sha' <<< "$meta" >/dev/null
           }
           release_id() {
-            gh api --paginate "$base/releases?per_page=100" --jq '.[]|select(.tag_name=="v2.3.0")|.id'
+            gh api --paginate "$base/releases?per_page=100" --jq '.[]|select(.tag_name=="v2.3.1")|.id'
           }
           verify_tag
           rid=$(release_id)
           if [[ -z "$rid" ]]; then
             cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
-          ## Astra CLI 2.3.0
+          ## Astra CLI 2.3.1
+
+          本版修复安装音乐收藏同步调度后升级被拒绝的问题。使用 `--updated-plugins --retain-music-schedule` 核对原收据、签名插件和本机 owner 的调度绑定。
 
           SDK 1.4 支持独立插件逐表申请 PostgreSQL 读取权限。安装时由本机所有者预览和审批。单独安装 vrcx 后使用 `astra vrcx session` 等四条命令查询 Sakura 同步历史。vr 2.0 已移除原查询入口。
 
-          - 精简包 `astra-cli-v2.3.0.tar.gz` 适用于按需在线安装。
-          - 完整包 `astra-cli-v2.3.0-full.tar.gz` 附带 stable-3 签名索引和原有 28 个离线包，vrcx 和音乐收藏同步需从正式插件源单独安装。
+          - 精简包 `astra-cli-v2.3.1.tar.gz` 适用于按需在线安装。
+          - 完整包 `astra-cli-v2.3.1-full.tar.gz` 附带 stable-3 签名索引和原有 28 个离线包，vrcx 和音乐收藏同步需从正式插件源单独安装。
           - 请使用 Node.js 24 或更高版本。已有实例请先备份，再按升级指引迁移，勿直接覆盖旧目录。
-          - [验签、安装和升级说明](https://github.com/SakuraChiyo0v0/astra-cli/blob/v2.3.0/docs/release-assets.md)
+          - [验签、安装和升级说明](https://github.com/SakuraChiyo0v0/astra-cli/blob/v2.3.1/docs/release-assets.md)
           - [独立插件发行批次](https://github.com/SakuraChiyo0v0/astra-plugins/releases/tag/stable-3)
           NOTES
-            gh release create "$tag" --verify-tag --draft --title 'Astra CLI 2.3.0' \
+            gh release create "$tag" --verify-tag --draft --title 'Astra CLI 2.3.1' \
               --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}"
             rid=$(release_id)
           fi

@@ -65,9 +65,9 @@ jobs:
           node scripts/fetch-stable.mjs "$plugins"
           node scripts/verify-profiles.mjs dist/astra.mjs --offline "$plugins"
           node scripts/verify-mcp-trusted.mjs "$plugins"
-          # 版本仍为 2.3.0 时，签发后的每次构建都必须还原同一组字节。
+          # 版本仍为 2.3.1 时，签发后的每次构建都必须还原同一组字节。
           version="$(node -p 'require("./package.json").version')"
-          if [[ "$version" == 2.3.0 ]]; then
+          if [[ "$version" == 2.3.1 ]]; then
             node scripts/release.mjs "$plugins" rebuilt > built.json
             sha256sum built.json
             cmp built.json release/cli-payload.json
@@ -159,7 +159,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(node -p 'require("./package.json").version')"
-          if [[ -f release/release-signature.json && "$version" == 2.3.0 ]]; then
+          if [[ -f release/release-signature.json && "$version" == 2.3.1 ]]; then
             node scripts/fetch-stable.mjs stable-offline
             node scripts/release.mjs stable-offline rebuilt
             node scripts/verify-upgrade.mjs rebuilt release/release-signature.json prior.tar.gz

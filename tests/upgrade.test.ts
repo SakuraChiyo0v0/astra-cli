@@ -30,9 +30,9 @@ function prepare(offline?: string) {
     home = join(root, '状态')
   const signature = join(root, 'release-signature.json')
   const upgrade = join(pack, 'upgrade.mjs')
-  const base = join(pack, 'releases', '2.3.0')
+  const base = join(pack, 'releases', '2.3.1')
   mkdirSync(pack)
-  cpSync(resolve('dist/releases/2.3.0'), base, { recursive: true })
+  cpSync(resolve('dist/releases/2.3.1'), base, { recursive: true })
   cpSync(resolve('dist/astra.mjs'), join(pack, 'astra.mjs'))
   const script = readFileSync('deploy/upgrade.mjs', 'utf8')
   assert.ok(script.includes(PREVIEW_ROOT.spki))
@@ -45,11 +45,11 @@ function prepare(offline?: string) {
   const payload = Buffer.from(
     JSON.stringify({
       repository: 'SakuraChiyo0v0/astra-cli',
-      version: '2.3.0',
+      version: '2.3.1',
       assets: {
         'upgrade.mjs': sum(upgrade),
-        'astra-cli-v2.3.0.tar.gz': hash('summary'),
-        'astra-cli-v2.3.0-full.tar.gz': hash('full'),
+        'astra-cli-v2.3.1.tar.gz': hash('summary'),
+        'astra-cli-v2.3.1-full.tar.gz': hash('full'),
         SHA256SUMS: hash('sha'),
       },
       coreTree: hash(names.map((n) => sum(join(base, n)) + '  ' + n + '\n').join('')),
@@ -98,7 +98,7 @@ test('独立升级器校验签名和目标，拒绝陈旧计划，新实例显�
   run(['--accept-plan', hash('stale')], 'UPGRADE_STALE')
   assert.ok(!existsSync(home) && !existsSync(target))
   const result = run(['--accept-plan', plan.planDigest])
-  assert.equal(result.active, '2.3.0')
+  assert.equal(result.active, '2.3.1')
   assert.equal(sum(join(target, 'astra.mjs')), sum(join(pack, 'astra.mjs')))
   const token = sum(join(home, 'token'))
   run(['--dry-run', '--rollback'], 'UPGRADE_INELIGIBLE')
@@ -133,7 +133,7 @@ test('安装目录拒绝链接和重叠路径', (t) => {
 
 // 真实 2.0.0 升级器只认正式签名。新宿主仍用本测试的隔离密钥，绝不改写发行目录。
 if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
-  test('共享只读实例从 0.93.0 经 2.0.0 升到 2.3.0，保留插件收据并可回退', t => {
+  test('共享只读实例从 0.93.0 经 2.0.0 升到 2.3.1，保留插件收据并可回退', t => {
     const previous = resolve(process.env.ASTRA_TEST_PREVIOUS_HOST!)
     const sig = resolve('release/v2.0.0-signature.json')
     const { root, target, home, run, base, pack } = prepare(join(previous, 'plugins'))
@@ -161,8 +161,8 @@ if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
     const saved = readFileSync(stub)
     const opt = [...switches, '--prepare-only']
     run([...opt, '--dry-run'], 'UPGRADE_INELIGIBLE')
-    cpSync(base, join(target, 'releases', '2.3.0'), { recursive: true })
-    for (const [action, expected] of [['', '2.3.0'], ['--rollback', '2.0.0'], ['--resume', '2.3.0']] as const) {
+    cpSync(base, join(target, 'releases', '2.3.1'), { recursive: true })
+    for (const [action, expected] of [['', '2.3.1'], ['--rollback', '2.0.0'], ['--resume', '2.3.1']] as const) {
       const flags = action ? [...opt, action] : opt
       const plan = run([...flags, '--dry-run'])
       assert.equal(plan.prior, '2.0.0')
@@ -210,12 +210,18 @@ if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
     const add = invoke(stub, [...music, '--dry-run'])
     assert.equal(invoke(stub, [...music, '--accept-plan', add.planDigest]).generation, 4)
     run([...updated, '--accept-plan', clean.planDigest], 'UPGRADE_STALE')
+    const beforeSchedule = run([...updated, '--dry-run'])
+    invoke(stub, ['schedule', 'add', 'bili-music-sync', '--cmd', 'bili-music-sync run --due', '--every', '3m'])
+    run([...updated, '--dry-run'], 'UPGRADE_BLOCKED')
+    const withMusic = [...updated, '--retain-music-schedule']
+    run([...withMusic, '--accept-plan', beforeSchedule.planDigest], 'UPGRADE_STALE')
     const registry = join(home, 'plugins', 'registry.sqlite')
     const originalRegistry = sum(registry)
     for (const action of ['', '--rollback', '--resume']) {
-      const flags = action ? [...updated, action] : updated
+      const flags = action ? [...withMusic, action] : withMusic
       const plan = run([...flags, '--dry-run'])
       assert.equal(plan.prior, '2.2.0')
+      assert.deepEqual(plan.musicSchedule, { intervalMin: 3, enabled: true })
       assert.equal(plan.pluginGeneration, 4)
       assert.equal(plan.packages.length, 29)
       assert.ok(plan.packages.some((p: {id: string}) => p.id === 'bili-music-sync'))
@@ -229,6 +235,8 @@ if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
       assert.deepEqual([sum(receipt), sum(join(home, 'token'))], unchanged)
     }
     run([...opt, '--rollback', '--dry-run'], 'UPGRADE_BLOCKED')
+    invoke(stub, ['schedule', 'add', 'unrelated', '--cmd', 'version', '--every', '10m'])
+    run([...withMusic, '--rollback', '--dry-run'], 'UPGRADE_BLOCKED')
     writeFileSync(join(target, 'releases', '2.2.0', 'extra.mjs'), 'modified')
     run([...updated, '--rollback', '--dry-run'], 'UPGRADE_INTEGRITY')
   })

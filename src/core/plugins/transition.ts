@@ -4,7 +4,7 @@ import { hash } from './format.ts'
 import { cachedStable, checkHistory, checkPin, knownIndex, type SignedIndex } from './registry.ts'
 import { updateHistory, type Snapshot } from './state.ts'
 
-// doctor 已检查当前文件和依赖。从完整初装连续更新，允许在 2.2 系列上单独安装正式音乐同步插件。
+// doctor 已检查当前文件和依赖。从完整初装连续更新，允许在 2.2 系列或 2.3.0 上单独安装正式音乐同步插件。
 export function updateProof(base: Snapshot, version: string) {
   const history = updateHistory(base)
   const original = history?.[0]?.body
@@ -87,9 +87,17 @@ export async function migrationState() {
           'select name,created_at,principal_id from astra_schedule_bindings order by name',
         )
       : []
-    const scheduleDigest = hash(
+    const music = schedules.find(s => s.name === 'bili-music-sync')
+    const binding = bound.find(b => b.name === music?.name)
+    const retainedMusic = schedules.filter(s => s.name === 'bili-music-sync').length === 1 &&
+      bound.filter(b => b.name === 'bili-music-sync').length === 1 &&
+      music && music.command === 'bili-music-sync run --due' &&
+      music.owner === 'owner' && binding?.principal_id === 'owner' && binding.created_at === music.created_at &&
+      Number.isSafeInteger(Number(music.interval_min)) && Number(music.interval_min) > 0 &&
+      [0, 1].includes(Number(music.enabled))
+    const digest = (rows: typeof schedules, bindings: typeof bound) => hash(
       JSON.stringify([
-        schedules.map(({ name, command, interval_min, enabled, owner, created_at }) => [
+        rows.map(({ name, command, interval_min, enabled, owner, created_at }) => [
           name,
           command,
           interval_min,
@@ -97,13 +105,18 @@ export async function migrationState() {
           owner,
           created_at,
         ]),
-        bound.map(({ name, created_at, principal_id }) => [name, created_at, principal_id]),
+        bindings.map(({ name, created_at, principal_id }) => [name, created_at, principal_id]),
       ]),
     )
     return {
       active,
       incompatibleJobs,
-      scheduleDigest,
+      scheduleDigest: digest(schedules, bound),
+      ...(retainedMusic ? {
+        baselineWithoutMusic: digest(schedules.filter(s => s !== music), bound.filter(b => b !== binding)),
+        musicInterval: Number(music.interval_min),
+        musicEnabled: Number(music.enabled) === 1,
+      } : {}),
       enabled: schedules.filter((t) => Number(t.enabled) === 1).length,
       total: schedules.length,
     }
