@@ -75,6 +75,21 @@ function read<T>(fn: (db: DatabaseSync) => T, fallback: T): T {
 }
 export function snapshot() { return read(current, empty()) }
 
+// 仅用于迁移证明。一次打开同一份注册库，拒绝缺代、分叉及非更新操作。
+export function updateHistory(base: Snapshot) {
+  return read((db) => {
+    const steps: Snapshot[] = []
+    for (const row of db.prepare('SELECT * FROM plugin_generations ORDER BY generation').iterate()) {
+      const previous = steps.length
+      if (row.generation !== previous + 1 || row.parent !== (previous || null) ||
+          row.reason !== (previous ? 'update' : 'install')) return
+      steps.push(parse(row))
+    }
+    if (steps.length !== base.generation || JSON.stringify(steps.at(-1)?.body) !== JSON.stringify(base.body)) return
+    return steps
+  }, undefined)
+}
+
 export function snapshotAt(generation: number) {
   const value = read(
     (db) => parse(db.prepare('SELECT * FROM plugin_generations WHERE generation=?').get(generation)),

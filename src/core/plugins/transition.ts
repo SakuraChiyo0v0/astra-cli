@@ -1,5 +1,51 @@
 import { openDatabase } from '../db/index.ts'
+import { isDeepStrictEqual } from 'node:util'
 import { hash } from './format.ts'
+import { cachedStable, checkHistory, checkPin, knownIndex, type SignedIndex } from './registry.ts'
+import { updateHistory, type Snapshot } from './state.ts'
+
+// doctor 已检查当前文件和依赖。这里只接受从完整初装连续更新的同一组稳定版插件。
+export function updateProof(base: Snapshot, version: string) {
+  const history = updateHistory(base)
+  const original = history?.[0]?.body
+  const current = knownIndex()
+  if (!history || !original || !current || current.channel !== 'stable') return
+  const latest = cachedStable(current.sequence)
+  checkHistory(latest, current)
+  const ids = original.packages.map(p => p.id).sort()
+  const indexes = new Map<number, ReturnType<typeof cachedStable>>()
+  indexes.set(latest.sequence, latest)
+  let previous = original
+  for (const { body } of history) {
+    if (!isDeepStrictEqual(body.packages.map(p => p.id).sort(), ids) ||
+        !isDeepStrictEqual(body.retained, original.retained) ||
+        !isDeepStrictEqual(body.retired, original.retired)) return
+    for (const pin of body.packages) {
+      const seq = pin.signedAtSequence
+      const old = previous.packages.find(p => p.id === pin.id)
+      if (!pin.enabled || !seq || !old?.signedAtSequence || seq < old.signedAtSequence ||
+          (body === original && seq !== 3)) return
+      const known = indexes.get(seq) ?? cachedStable(seq)
+      indexes.set(seq, known)
+      checkPin(pin, version, { known })
+    }
+    previous = body
+  }
+  let last: SignedIndex | undefined
+  for (const index of [...indexes.values()].sort((a,b) => a.sequence - b.sequence)) {
+    checkHistory(index, last)
+    last = index
+  }
+  checkHistory(latest, last)
+  for (const pin of base.body.packages) checkPin(pin, version, { known: latest })
+  return {
+    initial: original.packages.map(({id, version, sha256, enabled}) => ({id, version, sha256, enabled})),
+    initialIndex: indexes.get(3)?.fileSha256,
+    historyDigest: hash(JSON.stringify(history)),
+    latestSequence: latest.sequence,
+    latestIndex: latest.fileSha256,
+  }
+}
 
 // 升级器需要一次核对任务和调度。只返回计数与计划摘要，绝不序列化参数、主体或任务元数据。
 export async function migrationState() {

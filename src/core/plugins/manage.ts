@@ -159,7 +159,10 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       (total, [id, pending]) => total + retainedJobs(id, pending, body.retained).length, 0)
     return { data: { generation, healthy: items.every((i) => !i.issue) && (!retained || retained.available),
       items, domainJobs, retained: retained && { ...retained, unmatched }, ...(jobs ? { jobs } : {}),
-      ...(values.migration ? { migration: await (await import('./transition.ts')).migrationState() } : {}),
+      ...(values.migration ? {
+        migration: await (await import('./transition.ts')).migrationState(),
+        ...(generation > 1 && !arg ? { updates: (await import('./transition.ts')).updateProof(base, host.version) } : {}),
+      } : {}),
     } }
   }
   if (action === 'info') {

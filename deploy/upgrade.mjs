@@ -27,10 +27,15 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const version = '2.1.0',
+const version = '2.1.1',
   prior = '0.93.0'
 // 已签发的 2.0.0 主程序。原始迁移收据保留，回退只切入口。
-const previousHost = {
+const host210 = {
+  version: '2.1.0',
+  stub: '8011e5de2bfaec15646a270b3646a2d534972c9a2b5eff1a050076a1e47cd2bd',
+  tree: 'f92220b22cc7157df9c31fc3d211fd2bba3632e4e351768d5997de812e361fc1',
+}
+const host200 = {
   version: '2.0.0',
   stub: '5b0b438063163f01d05eb4882d56f182160d8d579cb527afaecd483216c9fa48',
   tree: '4220e418d59a4c5106f3bbbeb244847794d016177ac905c5bae0de886b640420',
@@ -289,7 +294,7 @@ function parseOptions(argv) {
   let values
   try {
     const strings = ['signature', 'home', 'target', 'preset', 'service-read', 'accept-plan']
-    const switches = ['dry-run', 'rollback', 'resume', 'prepare-only', 'shared-home', 'rebind-node']
+    const switches = ['dry-run', 'rollback', 'resume', 'prepare-only', 'shared-home', 'rebind-node', 'updated-plugins']
     const options = Object.fromEntries([
       ...strings.map((k) => [k, { type: 'string' }]),
       ...switches.map((k) => [k, { type: 'boolean' }]),
@@ -315,12 +320,14 @@ function parseOptions(argv) {
   )
   return values
 }
-function retainCheck(doctor, { legacy, preset, sequence }) {
+function retainCheck(doctor, { legacy, preset, sequence, updated }) {
   const items = doctor.items
   check(
     doctor.healthy &&
       items.length === (preset === 'full' ? 28 : 0) &&
-      items.every((i) => i.active && i.enabled && i.signedAtSequence === sequence),
+      items.every((i) => i.active && i.enabled && (updated
+        ? i.source === 'stable' && i.signedAtSequence >= sequence && i.signedAtSequence <= doctor.updates?.latestSequence
+        : i.signedAtSequence === sequence)),
     'UPGRADE_BLOCKED',
   )
   if (legacy) check(doctor.retained?.available && doctor.retained.version === prior, 'UPGRADE_BLOCKED')
@@ -418,8 +425,16 @@ function upgrade(args, trial) {
   const old = before === trustedPrior.stub,
     active = before === doc.stubSha256
   const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
-  const fromV2 = record?.version === previousHost.version
-  const previous = before === previousHost.stub
+  // 原始收据可能仍为 2.0.0。入口与已保存的回退副本决定直接来源版本。
+  const installed = [host200, host210].find(h => h.version === record?.version)
+  const fromV2 = Boolean(installed)
+  const previousHost = before === host210.stub || (active && stat(join(plugins, 'entry-2.1.0.mjs')))
+    ? host210 : installed
+  const updated = Boolean(opts['updated-plugins'])
+  const binding = join(plugins, 'upgrade-2.1.1-plugins.json')
+  if (updated) check(fromV2 && record.preset === 'full' && !rebind, 'UPGRADE_INELIGIBLE')
+  if (!updated && !rebind) check(!stat(binding), 'UPGRADE_BLOCKED')
+  const previous = fromV2 && before === previousHost.stub
   if (fromV2) {
     check(record.ready === true && (previous || active), 'UPGRADE_INELIGIBLE')
     tree(release(target, previousHost.version), previousHost.tree)
@@ -427,7 +442,7 @@ function upgrade(args, trial) {
   const legacy = old || Boolean(record?.legacy)
   const canSwitch = legacy || fromV2
   const fallback = fromV2 ? previousHost : { ...trustedPrior, version: prior }
-  const savedEntry = fromV2 ? join(plugins, 'entry-2.0.0.mjs') : priorBackup
+  const savedEntry = fromV2 ? join(plugins, 'entry-' + previousHost.version + '.mjs') : priorBackup
   const preset = opts.preset ?? record?.preset ?? (legacy ? 'full' : 'core')
   const policy = opts['service-read'] ?? record?.policy ?? 'deny'
   const full = preset === 'full'
@@ -454,12 +469,12 @@ function upgrade(args, trial) {
   }
   const setupDigest = fingerprint(settings)
   const expectedSetup = fromV2
-    ? fingerprint({ ...settings, version: previousHost.version, coreTree: previousHost.tree })
+    ? fingerprint({ ...settings, version: installed.version, coreTree: installed.tree })
     : setupDigest
   if (record)
     check(
       record.setup === expectedSetup &&
-        record.version === (fromV2 ? previousHost.version : version) &&
+        record.version === (fromV2 ? installed.version : version) &&
         record.preset === preset &&
         record.policy === policy &&
         record.legacy === legacy,
@@ -521,7 +536,25 @@ function upgrade(args, trial) {
     check(state.incompatibleJobs === 0, 'UPGRADE_BLOCKED')
     if (record) check(state.scheduleDigest === record.scheduleDigest, 'UPGRADE_BLOCKED')
   }
-  const checkMode = { legacy, preset, sequence: doc.plugins.sequence }
+  const checkMode = { legacy, preset, sequence: doc.plugins.sequence, updated }
+  // 原安装路径仍要求第一代与收据完全一致。显式迁移只接受宿主核验通过的连续更新。
+  function verifyPackages(health, items, receiptData) {
+    if (!updated) {
+      check(health.generation === (full ? 1 : 0) && receiptData.packageStamp === pkgStamp(items), 'UPGRADE_BLOCKED')
+      return
+    }
+    const proof = health.updates
+    check(health.generation > 1 && proof?.initialIndex === doc.plugins.indexSha256 &&
+      proof.initial.length === items.length && pkgStamp(proof.initial) === receiptData.packageStamp &&
+      digest(proof.historyDigest) && digest(proof.latestIndex), 'UPGRADE_BLOCKED')
+    const seal = JSON.stringify({
+      prior: previousHost.version, setupDigest, receipt: fingerprint(receiptData),
+      generation: health.generation, history: proof.historyDigest, packages: pkgStamp(items),
+    })
+    if (rollback || resume || stat(binding))
+      check(stat(binding) && bytes(binding, 4096).equals(Buffer.from(seal)), 'UPGRADE_BLOCKED')
+    return seal
+  }
   const command = [
     'plugin',
     'install',
@@ -539,8 +572,7 @@ function upgrade(args, trial) {
     const health = checkup
     check(health, 'UPGRADE_BLOCKED')
     const items = rebind ? verifyNodeTransfer(health) : retainCheck(health, checkMode)
-    if (!rebind)
-      check(health.generation === (full ? 1 : 0) && record.packageStamp === pkgStamp(items), 'UPGRADE_BLOCKED')
+    if (!rebind) verifyPackages(health, items, record)
     oldState = fingerprint(health)
     preview = {
       packages: items.map(({ id, version, sha256 }) => ({ id, version, sha256 })),
@@ -561,6 +593,7 @@ function upgrade(args, trial) {
   const ownerFile = policyStamp ? [String(policyStamp.ino), policyStamp.size, policyStamp.mtimeMs] : null
   const snapshot = {
     setupDigest,
+    updated,
     upgradeScript: doc.assets['upgrade.mjs'],
     action,
     readOnly,
@@ -582,6 +615,7 @@ function upgrade(args, trial) {
     serviceRead: policy,
     sharedHome: Boolean(shared),
     prepareOnly: readOnly,
+    ...(updated ? { pluginGeneration: checkup.generation, pluginIndex: checkup.updates.latestIndex } : {}),
     prior: canSwitch ? fallback.version : null,
     enabledSchedules: count,
     planDigest,
@@ -642,11 +676,11 @@ function upgrade(args, trial) {
     }
     const health = inspectMigration(exe, home)
     const locked = rebind ? verifyNodeTransfer(health) : retainCheck(health, checkMode)
-    if (!rebind)
-      check(health.generation === (full ? 1 : 0) && pkgStamp(locked) === planned.packageStamp, 'UPGRADE_BLOCKED')
+    const seal = rebind ? undefined : verifyPackages(health, locked, planned)
     if (oldState) check(fingerprint(health) === oldState, 'UPGRADE_STALE')
     check(fingerprint(health.migration) === fingerprint(state), 'UPGRADE_STALE')
     unchanged()
+    if (seal) once(binding, seal)
     if (!planned.ready) write(receipt, JSON.stringify({ ...planned, ready: true }), 0o600, true)
     if (rebind) {
       check(bytes(executor, 80).toString('utf8').trim() === boundNode, 'UPGRADE_STALE')

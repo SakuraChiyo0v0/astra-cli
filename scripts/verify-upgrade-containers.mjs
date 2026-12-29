@@ -259,7 +259,7 @@ export async function verifyContainers(options) {
   }
   const old = join(root, 'previous.mjs')
   copyFileSync(stub, old)
-  cpSync(join(pack, 'releases', '2.1.0'), join(target, 'releases', '2.1.0'), {
+  cpSync(join(pack, 'releases', '2.1.1'), join(target, 'releases', '2.1.1'), {
     recursive: true,
     errorOnExist: true,
     force: false,
@@ -299,7 +299,7 @@ export async function verifyContainers(options) {
     assert.notEqual(a.pid, b.pid)
     assert.equal(a.cli('version').version, '0.93.0')
     activate(a.upgrade(['--service-read', 'allow']), next)
-    assert.equal(b.cli('version').version, '2.1.0')
+    assert.equal(b.cli('version').version, '2.1.1')
     verify(a)
     verify(b)
     blocked(b)
