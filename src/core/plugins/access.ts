@@ -14,7 +14,7 @@ const allowed = [
   'douyin hot','douyin info','douyin likes','douyin collects','douyin folders','douyin lists','heybox search','hupu find',
 ]
 export function publicReads(id:string,info:PackageInfo|undefined) {
-  if (!info || (id!=='beatsaver' && id!=='bili-music-sync' && !info.manifest.hooks.includes('domain'))) return []
+  if (!info || info.manifest.permissions || (id!=='beatsaver' && id!=='bili-music-sync' && !info.manifest.hooks.includes('domain'))) return []
   return info.commands.filter(c=>!c.hidden && !c.localOnly)
     .map(c=>[id,...c.path].join(' ')).filter(name=>allowed.includes(name))
 }

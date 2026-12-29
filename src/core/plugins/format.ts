@@ -44,11 +44,13 @@ const configFields = z.array(z.object({
   rule: z.enum(['absolute','directoryName','epub']).optional(),
 }).strict()).nonempty().max(64)
 export type ConfigField = z.infer<typeof configFields>[number]
+const permission = z.string().regex(/^database[.]read:(?!pg_|information_schema[.])[a-z][a-z0-9_]{0,62}[.][a-z][a-z0-9_]{0,62}$/)
 export const manifestSchema = z.object({
   schemaVersion: z.literal(1), apiVersion: z.literal(1),
   id, version, kind: z.literal('native'),
   requires: requirements,
   entry: z.literal('dist/index.mjs'), commands: z.literal('commands.json'),
+  permissions: z.array(permission).min(1).max(16).refine(v => new Set(v).size === v.length).optional(),
   capabilities: z.array(z.enum([...nativeCapabilities, 'domain'])).max(7).refine(v => new Set(v).size === v.length),
   dependencies: z.record(id, range).refine(v => Object.keys(v).length <= 32),
   calls: commandNames,
@@ -106,6 +108,10 @@ export function validateCommands(name: string, cmds: Descriptors, manifest?: Man
           integrity('未声明直接依赖或未审核的跨插件命令：' + command)
       }
     }
+    if (manifest.permissions && (manifest.calls || manifest.exposes || manifest.state ||
+      manifest.hooks.length || manifest.exports || manifest.capabilities.length ||
+      Object.keys(manifest.dependencies).length || trustedDomains.has(name) || name === 'bili' || name === 'bili-media'))
+      integrity('数据库读取只允许独立的本机命令插件，不能混用其他能力、依赖或导出')
     if (!isDomain && (manifest.config || manifest.optionalDependencies || manifest.capabilities.includes('domain')))
       integrity('普通插件不支持原生域声明')
     if (isDomain) {

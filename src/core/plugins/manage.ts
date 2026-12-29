@@ -1,3 +1,4 @@
+import { permissionKey } from './permissions.ts'
 import { retain, retainedJobs, retainedStatus, validatePrior } from './legacy.ts'
 import { approvalFor, publicReads, activeReads } from './access.ts'
 import { isJobDomain, pendingDomainJobs, protectDomainJobs } from './domain-jobs.ts'
@@ -128,6 +129,10 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
     source: p.signedAtSequence ? officialChannel ?? 'official' : 'local',
     signedAtSequence: p.signedAtSequence,
     enabled: p.enabled,
+    ...(metadata.get(p.id)?.manifest.permissions ? {
+      permissions: metadata.get(p.id)!.manifest.permissions,
+      permissionsApproved: p.enabled && body.permissionApprovals?.[p.id] === permissionKey(p, metadata.get(p.id)!.manifest),
+    } : {}),
     active: p.enabled && !blocked.has(p.id),
     ...(p.id === 'bili' ? { serviceRead: !!body.biliService && body.biliService === serviceKey(body.packages) } :
         publicReads(p.id,metadata.get(p.id)).length ? {serviceRead:activeReads(p.id,body,metadata).length>0}:{}),
@@ -330,6 +335,19 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
     result.retained=retain(values['retain-legacy'],{...domainJobs,bili:pending??[]})
     needsApproval.push('已验证旧版 0.93.0，保留原执行器和 '+result.retained.records.length+' 条已停止的旧任务，不自动恢复')
   } else if (body.retained) result.retained=body.retained
+  // 只有启用中的确切包可以保留批准。回退、重新启用和重装均不能继承旧记录。
+  for (const pin of result.packages) {
+    const manifest = nextMeta.get(pin.id)?.manifest
+    if (!manifest?.permissions || !pin.enabled) continue
+    const grant = permissionKey(pin, manifest)
+    if (body.permissionApprovals?.[pin.id] !== grant) {
+      if (!changes.has(pin.id) && pin.id !== arg) throw conflict(pin.id + ' 缺少读取授权，请先单独预览安装')
+      needsApproval.push(pin.id + ' 作为本机原生代码运行，仅限文件 owner 读取 PostgreSQL 表（含全部列）：' +
+        manifest.permissions.join('、'))
+    }
+    result.permissionApprovals ??= {}
+    result.permissionApprovals[pin.id] = grant
+  }
   const key = serviceKey(result.packages)
   const changedProvider =
     provider &&
@@ -426,6 +444,10 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       exposes: nextMeta.get(id)?.manifest.exposes ?? [],
       calls: nextMeta.get(id)?.manifest.calls ?? [],
       state: !!nextMeta.get(id)?.manifest.state,
+      ...(nextMeta.get(id)?.manifest.permissions ? {
+        permissions: nextMeta.get(id)!.manifest.permissions,
+        permissionsApprovedAfter: !!result.permissionApprovals?.[id],
+      } : {}),
       capabilities: nextMeta.get(id)?.manifest.capabilities ?? null,
       dependencies: nextMeta.get(id)?.manifest.dependencies ?? null,
       optionalDependencies: nextMeta.get(id)?.manifest.optionalDependencies ?? {},

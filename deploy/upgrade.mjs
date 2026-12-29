@@ -27,9 +27,14 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const version = '2.2.1',
+const version = '2.3.0',
   prior = '0.93.0'
 // 已签发的 2.0.0 主程序。原始迁移收据保留，回退只切入口。
+const host221 = {
+  version: '2.2.1',
+  stub: 'b789329c5f1b7bc230302a45943d905085c351b7e0e116df261198bbd0b4c94b',
+  tree: '57694237c54893c7275f448225b73f88cdb40cf92e3567c94444bebc1df9c4fc',
+}
 const host220 = {
   version: '2.2.0',
   stub: '6d2dcfb6e6d7e39c0df0c779d650b21bf27fa66724c5dfb10d795e924abe20b5',
@@ -338,7 +343,7 @@ const approvedUpdates = new Map([
 export function verifyRetainedPackages(doctor, mode, expected) {
   const { legacy, preset, sequence, fromV2 } = mode
   const items = doctor.items
-  const music = mode.updated && mode.prior === host220.version &&
+  const music = mode.updated && [host220.version, host221.version].includes(mode.prior) &&
     items.some(i => i.id === 'bili-music-sync' && i.signedAtSequence >= 6)
   check(
     doctor.healthy &&
@@ -462,13 +467,13 @@ function upgrade(args, trial) {
     active = before === doc.stubSha256
   const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
   // 原始收据可能仍为 2.0.0。入口与已保存的回退副本决定直接来源版本。
-  const installed = [host200, host210, host220].find(h => h.version === record?.version)
+  const installed = [host200, host210, host220, host221].find(h => h.version === record?.version)
   const fromV2 = Boolean(installed)
-  const previousHost = [host220, host210, host200].find(h =>
+  const previousHost = [host221, host220, host210, host200].find(h =>
     active ? stat(join(plugins, 'entry-' + h.version + '.mjs')) : before === h.stub)
   if (fromV2) check(previousHost && previousHost.version >= installed.version, 'UPGRADE_INELIGIBLE')
   const updated = Boolean(opts['updated-plugins'])
-  const binding = join(plugins, 'upgrade-2.2.1-plugins.json')
+  const binding = join(plugins, 'upgrade-2.3.0-plugins.json')
   if (updated) check(fromV2 && record.preset === 'full' && !rebind, 'UPGRADE_INELIGIBLE')
   if (!updated && !rebind) check(!stat(binding), 'UPGRADE_BLOCKED')
   const previous = fromV2 && before === previousHost.stub

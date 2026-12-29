@@ -1,4 +1,4 @@
-/** 从固定的公开 Release 重建 2.2.1 离线源。无令牌，不追踪可变分支。 */
+/** 从固定的公开 Release 重建 2.3.0 离线源。无令牌，不追踪可变分支。 */
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -29,7 +29,7 @@ async function asset(name, size, expected) {
 
 async function download(destination) {
   const version = versionAt(resolve(import.meta.dirname, '..'))
-  requireValid(version === '2.2.1', '需要为当前版本确定插件批次')
+  requireValid(version === '2.3.0', '需要为当前版本确定插件批次')
   if (existsSync(destination)) exact(readdirSync(directory(destination)), [], '输出目录')
   const [index, checksums] = await Promise.all([
     asset('index.json', 36659, indexSha256),

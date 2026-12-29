@@ -357,3 +357,51 @@ test('校验后退出、提交前退出、提交后丢回执与磁盘空间不�
   assert.equal(run(update).changed,false)
   assert.equal(run(['beatsaver','latest','-n','1']).maps[0].songName,'astra-beatsaver/1.0.1')
 })
+
+test('另一个独立插件新增读取权限、更换版本和回退均重新审批，拒绝复用旧计划', () => {
+  const source = join(root,'reader-source')
+  const repo = join(root,'reader-repo')
+  const home = join(root,'reader-home')
+  const run = cli(home,bin,{ASTRA_PLUGIN_INDEX:join(repo,'index.json')})
+  mkdirSync(source)
+  writeFileSync(join(source,'plugin.ts'), `
+    export default {
+      descriptors:[{id:'reader',path:[],handler:'root',summary:'书库',usage:'astra reader',options:{}}],
+      handlers:{root:async ctx=>({data:{canRead:!!ctx.services.database}})}
+    }
+  `)
+  function pack(version:string, tables:string[]) {
+    writeFileSync(join(source,'plugin.json'),JSON.stringify({
+      schemaVersion:1,id:'reader',version,kind:'native',apiVersion:1,
+      requires:{astra:'>=2.0.0 <3',node:'>=24'}, entry:'dist/index.mjs', commands:'commands.json',
+      capabilities:[], dependencies:{}, hooks:[],
+      ...(tables.length ? {permissions:tables.map(t=>'database.read:library.'+t)} : {}),
+    }))
+    build('scripts/pack-plugin.mjs','--source',source,'--out',repo)
+  }
+  run(['auth','owner-token'])
+  pack('1.0.0',[])
+  run(['plugin','install','reader'])
+  assert.deepEqual(run(['reader']),{canRead:false})
+  const update = ['plugin','update','reader']
+  pack('1.1.0',['books'])
+  const first = run([...update,'--dry-run'])
+  assert.equal(run(update,3).code,'PLUGIN_APPROVAL_REQUIRED')
+  assert.deepEqual(run(['reader']),{canRead:false})
+  run([...update,'--accept-plan',first.planDigest])
+  assert.deepEqual(run(['reader']),{canRead:true})
+  assert.equal(run(['plugin','install','reader']).changed,false)
+  pack('1.2.0',['books','notes'])
+  const second = run([...update,'--dry-run'])
+  assert.match(second.needsApproval.join(' '),/library.notes/)
+  assert.equal(run([...update,'--accept-plan',first.planDigest],1).code,'PLUGIN_STATE_CHANGED')
+  run([...update,'--accept-plan',second.planDigest])
+  const rollback = ['plugin','rollback','reader','--to','1.1.0']
+  assert.equal(run(rollback,3).code,'PLUGIN_APPROVAL_REQUIRED')
+  const preview = run([...rollback,'--dry-run'])
+  assert.deepEqual(preview.packages[0].permissions,['database.read:library.books'])
+  run([...rollback,'--accept-plan',preview.planDigest])
+  assert.deepEqual(run(['plugin','info','reader']).permissions,['database.read:library.books'])
+  run(['plugin','rollback','reader','--to','1.0.0'])
+  assert.deepEqual(run(['reader']),{canRead:false})
+})

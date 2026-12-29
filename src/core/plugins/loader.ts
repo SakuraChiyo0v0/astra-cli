@@ -22,6 +22,7 @@ export function resolveBundle(base: Snapshot, id: string, version: string) {
       return invalid(name)
     if (entries.has(name)) return
     const entry = readInstalled(pin, version)
+    if (from && entry.manifest.permissions) return invalid(name)
     for (const [dependency, spec] of Object.entries(entry.manifest.dependencies))
       visit(dependency, [...parents, name], pin, spec)
     for (const [dependency,spec] of Object.entries(entry.manifest.optionalDependencies ?? {})) {

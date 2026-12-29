@@ -2,6 +2,7 @@ import semver from 'semver'
 import { AstraError } from '../errors.ts'
 import type { Command } from '../command.ts'
 import { pluginContext } from './context.ts'
+import { permissionKey, ownerReader } from './permissions.ts'
 import { activeReads, trustedEligible } from './access.ts'
 import { allowsCall } from './format.ts'
 import {resolveBundle} from './loader.ts'
@@ -43,9 +44,15 @@ export function checkGraph(body: Body, metadata: Map<string, PackageInfo>, block
         return reason
       }
     }
+    if (info.manifest.permissions && body.permissionApprovals?.[id] !== permissionKey(pins.get(id)!, info.manifest)) {
+      const message = '缺少当前包的读取授权，请预览并确认安装'
+      blocked.set(id, message)
+      return message
+    }
     for (const [dep, range] of Object.entries(info.manifest.dependencies)) {
       const target = pins.get(dep)
-      const issue = !target?.enabled ? '缺少已启用的 ' + dep
+      const issue = metadata.get(dep)?.manifest.permissions ? dep + ' 含表读取权限，不能作为其他包的依赖'
+        : !target?.enabled ? '缺少已启用的 ' + dep
         : Boolean(pins.get(id)?.signedAtSequence) !== Boolean(target.signedAtSequence) ? dep + ' 依赖来源不一致'
         : !semver.satisfies(target.version, range) ? `需要 ${dep}@${range}，当前为 ${target.version}`
         : visit(dep, [...trail, id])
@@ -124,8 +131,8 @@ export function pluginCommands(base: Snapshot, host: Host, { metadata, blocked }
       ? serviceCommands : activeReads(pin.id,base.body,metadata)
     const result: Command[] = info.commands.map(({ path, handler, ...spec }) => {
       const name = [pin.id, ...path].join(' ')
-      const serviceRead = approved.includes(name)
-      const trusted = !spec.hidden && !spec.localOnly && trustedEligible(name, pin)
+      const serviceRead = !info.manifest.permissions && approved.includes(name)
+      const trusted = !info.manifest.permissions && !spec.hidden && !spec.localOnly && trustedEligible(name, pin)
       return {
         ...spec,
         name,
@@ -138,8 +145,11 @@ export function pluginCommands(base: Snapshot, host: Host, { metadata, blocked }
             const { executeDomain } = await import('./domain-runtime.ts')
             return executeDomain(bundle,name,ctx)
           }
+          const database = info.manifest.permissions
+            ? ownerReader(base, pin, info.manifest, ctx.signal) : undefined
           const { plugin, libraries } = await bundle.load()
           const context = pluginContext(ctx, info.manifest.capabilities)
+          if (database) context.services.database = database
           context.services.dependencies = libraries
           if (info.manifest.calls || info.manifest.state) {
             const { compose } = await import('./composition.ts')

@@ -1,7 +1,7 @@
 /** Astra 插件 SDK v1。运行时只使用宿主传入的服务，无宿主私有依赖。 */
 import type { ParseArgsConfig } from 'node:util'
 
-export const SDK_VERSION = '1.3.0'
+export const SDK_VERSION = '1.4.0'
 export const API_VERSION = 1
 type ExitCode = 1 | 2 | 3 | 4 | 5 | 130
 export type OptionSpec = NonNullable<ParseArgsConfig['options']>[string] & { description: string; valueName?: string }
@@ -24,6 +24,33 @@ export interface CommandResult {
   warnings?: string[]
   table?: { headers: string[]; rows: (string | number | null)[][] }
 }
+/** 宿主生成 SQL。每张表需要单独的 database.read:schema.table 授权。 */
+export type DatabaseField = {
+  column: string
+  json?: string
+  timestamp?: boolean
+}
+export type DatabaseQuery = {
+  from: string
+  join?: { table: string; using: string[] }
+  select: Record<string, DatabaseField>
+  where?: (DatabaseField & (
+    | { op: 'nonempty' }
+    | { op: 'eq' | 'ieq' | 'suffix'; value: string }
+    | { op: 'in'; value: string[] }
+  ))[]
+  distinct?: boolean
+  /** 按其他投影列分组，返回该列最大值及记录数 samples。 */
+  latest?: string
+  descending?: string[]
+  limit: number
+}
+export type DatabaseReader = {
+  read(queries: DatabaseQuery[]): Promise<{
+    checkedAt: Date
+    results: Record<string, unknown>[][]
+  }>
+}
 export interface PluginContext extends CommandContext {
   principal: Readonly<{ kind: string; name: string }>
   services: {
@@ -34,6 +61,7 @@ export interface PluginContext extends CommandContext {
       /** 乐观并发控制。版本不符时拒绝覆盖。 */
       write(revision: number, value: unknown): Promise<number>
     }
+    database?: DatabaseReader
     dependencies?: Readonly<Record<string, import('./services.ts').Extension>>
     native?: import('./services.ts').NativeServices
     http: { getJson(url: string, headers?: Record<string, string>): Promise<unknown> }

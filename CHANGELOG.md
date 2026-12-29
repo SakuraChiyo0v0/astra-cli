@@ -1,3 +1,8 @@
+## 2.3.0
+
+- SDK 1.4 允许独立命令插件在 `plugin.json` 逐表申请 PostgreSQL 只读权限。宿主显示安装计划，绑定包摘要保存审批，禁用或移除后撤销。仅限本机文件身份的所有者使用。
+- 使用 `astra plugin install vrcx --dry-run` 预览并审批独立的 Sakura 历史查询插件。通过 `astra vrcx session`、`visits`、`friend`、`freshness` 查询记录。`vr` 2.0 移除原来的四个入口。详见[插件指南](docs/plugins.md)。
+
 ## 2.2.1
 
 - 已从官方稳定通道更新插件的 2.0.0、2.1.0 和 2.2.0 完整安装可用 `--updated-plugins` 原地升级。升级器从原始收据核对历代注册记录、签名索引和当前插件，保留已安装版本、授权、任务和调度。

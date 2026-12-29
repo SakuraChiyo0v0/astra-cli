@@ -40,7 +40,7 @@ astra bili info BV1GJ411x7h7
 | --- | --- |
 | 电脑上只用几项功能 | 精简包。先装核心，再在线选插件 |
 | NAS 或离线机器 | 完整包。内含签名索引和插件包，新装时加 `--preset full` 可一次装齐 |
-| 从 2.0.0、2.1.0 或 2.2.0 升级到 2.2.1 | 使用完整包，保留原安装收据、程序目录和状态目录。参见[升级与回退](docs/release-assets.md) |
+| 从 2.0.0、2.1.0、2.2.0 或 2.2.1 升级到 2.3.0 | 使用完整包，保留原安装收据、程序目录和状态目录。参见[升级与回退](docs/release-assets.md) |
 | 从官方 0.93.0 迁移 | 先备份并停止写入，按[迁移步骤](docs/release-assets.md)使用完整包。保留原执行器，供旧任务恢复 |
 
 ### 试跑第一条查询
@@ -141,9 +141,11 @@ node "$entry" bili info BV1GJ411x7h7
 
 ## 宿主与插件怎么配合
 
+SDK 1.4 支持[逐表审批数据库读取权限](docs/plugins.md)。在连接 Sakura 同步库的实例中，用 `astra plugin install vrcx --dry-run` 核对安装计划，审批后通过 `astra vrcx session` 查询最近一段游玩。独立插件 [vrcx](https://github.com/SakuraChiyo0v0/astra-plugins/blob/main/docs/vrcx.md) 无需安装 `vr`。
+
 SDK 1.3 支持[跨插件调用与独立状态](docs/plugins.md)。[音乐收藏同步](https://github.com/SakuraChiyo0v0/astra-plugins/blob/main/docs/bili-music-sync.md)可从正式源单独安装。
 
-Astra 2.2.1 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
+Astra 2.3.0 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
 
 | 组件 | 负责什么 |
 | --- | --- |

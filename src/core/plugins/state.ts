@@ -17,6 +17,7 @@ export type Installed = z.infer<typeof installed>
 const bodySchema = z.object({
   packages: z.array(installed).max(256),
   biliService: digest.optional(),
+  permissionApprovals: z.record(refSchema.shape.id, digest).optional(),
   serviceApprovals: z.record(refSchema.shape.id,digest).optional(),
   retained: z.object({
     version:z.literal('0.93.0'), tree:digest, instance:digest,

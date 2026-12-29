@@ -94,9 +94,57 @@ const value = await ctx.services.call!('labels upper', ['--', text])
 - 独立状态用 `"state": true`。先调用 `ctx.services.state!.read()` 获取 revision 和 value，再用 `await ctx.services.state!.write(revision, value)` 写入。初始版本 0，空值 null。单插件最多 8 MiB，冲突返回 PLUGIN_STATE_CHANGED。状态保存在插件根目录 documents.sqlite，按插件 ID 分区，停用或移除保留。备份时一并覆盖此文件。
 - 普通插件仍在宿主进程运行。声明和校验不能隔离不可信代码。安装预览会列出接口、依赖和新增授权，回退不能恢复已撤下的调用权限。
 
+## 为独立插件审批表读取权限（SDK 1.4）
+
+命令插件可以在 `plugin.json` 中列出需要读取的 PostgreSQL 普通表。以独立的 `vrcx` 为例，宿主不需要登记插件名。
+
+```json
+{
+  "permissions": [
+    "database.read:vrcx_sakura_dataset.records",
+    "database.read:vrcx_sakura_dataset.changes"
+  ]
+}
+```
+
+**审批单位是整张表，包含全部行和列。** 例如 `changes` 可以包含与当前查询无关的历史记录。只给信任的包授权。插件是同进程的 Node.js 原生代码，这套审批限制宿主提供的数据库服务，无法隔离恶意代码。生产实例还应使用权限最小化的数据库账号。
+
+### 核对与撤销
+
+在能提供该包的实例上，用本机文件来源的 owner 执行 `astra plugin install vrcx --dry-run`。核对 `data.source`、`data.packages` 中的版本、摘要和 `permissions`，再看 `data.needsApproval` 和新增的命令。`permissionsApprovedAfter` 表示应用计划后的状态。若不接受其中任何一项，停止即可。
+
+确认后运行 `astra plugin install vrcx --accept-plan <本次的 planDigest>`。直接安装会以 `PLUGIN_APPROVAL_REQUIRED` 拒绝。计划改变时旧摘要失效。用 `astra plugin info vrcx` 查看 `permissionsApproved`。禁用或移除会撤销授权，重新启用、换包或回退到需要读取权限的版本时必须重新确认。授权只用于本机命令，无法通过 MCP、服务账号或其他插件调用。
+
+### 开发约束
+
+- 在 `release.json` 声明 `"sdk": "^1.4.0"`。将 `requires.astra` 设为 `>=2.3.0 <3`。Astra 2.2 系列使用 SDK 1.3。
+- 每包声明 1 到 16 张不同的表，使用小写 `schema.table`。不接受通配符、系统模式、视图、分区父表或写入权限。授权不扩展到继承子表。旧插件无需增加 `permissions`。
+- 读取插件只提供独立命令。`capabilities`、`hooks`、`dependencies` 留空，不声明 `state`、`calls`、`exposes`、`exports` 或可选依赖。
+- 宿主提供 `ctx.services.database.read`。请求明确列出字段和行数上限，可按 [DatabaseQuery](../src/core/plugins/sdk/index.ts) 过滤、排序、聚合或按同名列关联另一张已批准的表。宿主生成参数化 SQL，接口不接受原始 SQL，也不返回连接串。
+- 每次调用在同一只读事务中执行 1 到 4 条查询，每条最多返回 1,000 行、4 MiB，单条语句超时 15 秒。
+
+```ts
+const db = ctx.services.database
+if (!db) return ctx.fail('FORBIDDEN', '需要本机所有者批准表读取权限')
+const { results: [rows] } = await db.read([{
+  from: 'vrcx_sakura_dataset.records',
+  select: { revision: { column: 'revision' } },
+  descending: ['revision'],
+  limit: 10,
+}])
+return { data: rows }
+```
+
+在插件仓运行 `npm run pack:local -- .artifacts/vrcx-test vrcx`，然后在主仓运行以下命令。将最后一个参数替换为本地生成的索引路径。验证脚本需要 PATH 中有 `initdb` 和 `pg_ctl`，使用临时实例、仅监听回环地址的 PostgreSQL 和合成数据。
+
+```sh
+npm run build:core
+node scripts/verify-database-plugin.mjs .data/build/core/astra.mjs ../astra-plugins/.artifacts/vrcx-test/index.json
+```
+
 ## SDK 与独立发包
 
-主仓维护 [SDK 1.3.0](../src/core/plugins/sdk/CHANGELOG.md)、TestKit 和模板。`npm run sdk:export` 导出 `.data/sdk`。插件仓使用经过核对的快照，构建无需检出主仓。
+主仓维护 [SDK 1.4.0](../src/core/plugins/sdk/CHANGELOG.md)、TestKit 和模板。`npm run sdk:export` 导出 `.data/sdk`。插件仓使用经过核对的快照，构建无需检出主仓。
 
 在插件仓运行 `npm ci --ignore-scripts`、`npm run check` 和 `npm run pack:local -- <空输出目录> bili`。需要完整开发索引时把 `bili` 换为 `--all`。开发包仅用于受控测试，公开分发使用[插件仓发行流程](https://github.com/SakuraChiyo0v0/astra-plugins#readme)，先发布依赖再发布使用方。官方已安装包不可切换到同名开发包。
 

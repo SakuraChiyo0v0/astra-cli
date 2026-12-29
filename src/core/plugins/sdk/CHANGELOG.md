@@ -1,5 +1,9 @@
 # Astra 插件 SDK
 
+## 1.4.0
+
+普通插件可通过 `permissions` 声明 PostgreSQL 表的读取权限。经本机所有者批准后，使用 `services.database.read` 执行有界的结构化查询。
+
 ## 1.3.0
 
 普通提供方用 exposes 开放指定命令。普通插件可以用 calls 声明直接依赖的公开命令，使用 services.call 调用。state 声明开启实例内独立的版本化 JSON 状态。服务账号只可读取审核过的状态视图。
