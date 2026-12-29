@@ -23,8 +23,8 @@ import { runDoctor } from './core/doctor.ts'
 import { clearSessions } from './core/sessions.ts'
 import { dbCommands } from './core/db/commands.ts'
 import { libCommands } from './core/db/lib-commands.ts'
-import { allowedPatterns, authorize, openAuth, resolveToken, scopeOf } from './core/auth.ts'
-import { writeOptions } from './core/plugins/readonly.ts'
+import { identityAdmin, delegatedIdentityAdmin, trustedMode, allowedPatterns, authorize, openAuth, resolveToken, scopeOf } from './core/auth.ts'
+import { botQuery, writeOptions } from './core/plugins/readonly.ts'
 import { currentIdentity, readToken, setIdentity, setToken } from './core/identity.ts'
 import { checkHandoff, setRoute } from './core/dispatch.ts'
 import { setCommandRegistry } from './core/registry.ts'
@@ -63,13 +63,19 @@ const help: Command = {
     const pool = head && (await catalog()).byHead.has(head) ? await commandsFor(head) : await allCommands()
     const who = currentIdentity()
     const local = who.kind === 'owner' && who.source !== 'env'
-    const visible = pool.filter(
-      (c) =>
-        !c.hidden &&
-        (!c.localOnly || local) &&
-        c.name.startsWith(prefix) &&
-        (!c.provider || local || (c.provider.serviceRead && who.pluginScopes?.includes(scopeOf(c.name)))),
-    )
+    const visible = pool.filter(c => {
+      if (c.hidden || !c.name.startsWith(prefix)) return false
+      if (local) return true
+      if (c.localOnly) return false
+      const grants = who.pluginScopes ?? []
+      if (identityAdmin(c.name))
+        return !c.provider && who.kind === 'service' && who.trustedPluginCommand === 'help' && delegatedIdentityAdmin(c.name, grants)
+      if (!c.provider) return true
+      if (!grants.includes(scopeOf(c.name))) return false
+      if (who.kind === 'bot') return c.provider.serviceRead && botQuery(c.name, grants)
+      return who.kind === 'service' && (c.provider.serviceRead ||
+        (who.trustedPluginCommand === 'help' && !!c.provider.trustedEligible))
+    })
     if (visible.length === 0) throw new AstraError('NOT_FOUND', `没有以「${prefix}」开头的命令`, { exitCode: 4 })
     return {
       data: {
@@ -613,7 +619,7 @@ export async function main(): Promise<number> {
           name: principal.name,
           source: bearer.source,
           tokenId: hit.tokenId,
-          ...(principal.kind === 'service' && routed.command.name === 'help'
+          ...((principal.kind === 'service' || principal.kind === 'bot') && routed.command.name === 'help'
             ? { pluginScopes: await allowedPatterns(auth, principal) }
             : {}),
           readPublicGithub:
@@ -635,15 +641,8 @@ export async function main(): Promise<number> {
         setToken(bearer.token)
         delete process.env.ASTRA_TOKEN
         const scope = scopeOf(routed.command.name)
-        if (routed.command.provider && (principal.kind !== 'owner' || bearer.source !== 'file')) {
-          if (
-            principal.kind !== 'service' ||
-            !routed.command.provider.serviceRead ||
-            Object.keys(parsed.values).some(k=>writeOptions.has(k) && parsed.values[k] !== undefined && parsed.values[k] !== false) ||
-            !(await allowedPatterns(auth, principal)).includes(scope)
-          )
-            throw new AstraError('FORBIDDEN', '插件只向已批准的服务账号开放精确授权的命令', { exitCode: 3 })
-        }
+        let viaTrustedMcp = false
+        let delegated = false
         if (process.env.ASTRA_EXPECT_COMMAND) {
           const via = checkHandoff(process.env.ASTRA_EXPECT_COMMAND, routed.command, currentIdentity())
           delete process.env.ASTRA_EXPECT_COMMAND
@@ -652,16 +651,36 @@ export async function main(): Promise<number> {
             completeSchedule = await acceptSchedule(process.env.ASTRA_SCHEDULE_RUN)
             delete process.env.ASTRA_SCHEDULE_RUN
           } else {
-            const { permitted, cliMode, validateArgs } = await import('./core/mcp-policy.ts')
+            const { permitted, cliMode, validateArgs, trustedPlugin } = await import('./core/mcp-policy.ts')
             const grants = await allowedPatterns(auth, principal)
+            const trusted = trustedMode(grants)
+            const full = cliMode(grants)
             if (
               principal.kind !== 'service' ||
-              cliMode(grants) !== (via === 'mcp.cli') ||
+              via !== (trusted ? 'mcp.trusted' : full ? 'mcp.cli' : 'mcp') ||
               !permitted([routed.command], grants).length ||
-              !validateArgs(routed.command, routed.rest, via === 'mcp.cli')
+              !validateArgs(routed.command, routed.rest, full, trusted)
             )
               throw new AstraError('FORBIDDEN', 'MCP 调用不再获准', { exitCode: 3 })
+            // permitted 已重新核对身份管理开关和精确命令。直接 CLI 和调度不能继承这次委托。
+            viaTrustedMcp = trusted
+            delegated = trustedPlugin(routed.command, trusted)
+            if (delegated || (trusted && routed.command.name === 'help'))
+              setIdentity({ ...currentIdentity(), trustedPluginCommand: routed.command.name })
           }
+        }
+        if (identityAdmin(routed.command.name) && !viaTrustedMcp && (principal.kind !== 'owner' || bearer.source !== 'file'))
+          throw new AstraError('FORBIDDEN', '身份管理需要本机 owner 或单独授权的可信 MCP 服务', { exitCode: 3 })
+        if (routed.command.provider && !delegated && (principal.kind !== 'owner' || bearer.source !== 'file')) {
+          const grants = await allowedPatterns(auth, principal)
+          const bot = principal.kind === 'bot' && botQuery(routed.command.name, grants)
+          if (
+            (principal.kind !== 'service' && !bot) ||
+            !routed.command.provider.serviceRead ||
+            Object.keys(parsed.values).some(k=>writeOptions.has(k) && parsed.values[k] !== undefined && parsed.values[k] !== false) ||
+            !grants.includes(scope)
+          )
+            throw new AstraError('FORBIDDEN', '插件需要服务审批和精确的命令授权', { exitCode: 3 })
         }
         const alwaysOpen = new Set(['help', 'version', 'auth.whoami', 'auth.status'])
         // 内部 worker：只能由 spawnWorker 拉起，且 runWorker 内部会按 owner 再校验一次任务归属

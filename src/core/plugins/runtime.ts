@@ -2,7 +2,7 @@ import semver from 'semver'
 import { AstraError } from '../errors.ts'
 import type { Command } from '../command.ts'
 import { pluginContext } from './context.ts'
-import { activeReads } from './access.ts'
+import { activeReads, trustedEligible } from './access.ts'
 import {resolveBundle} from './loader.ts'
 import {serviceKey,serviceCommands} from './state.ts'
 import { readInstalled, scanInstalled, type PackageInfo } from './package.ts'
@@ -115,11 +115,12 @@ export function pluginCommands(base: Snapshot, host: Host, { metadata, blocked }
     const result: Command[] = info.commands.map(({ path, handler, ...spec }) => {
       const name = [pin.id, ...path].join(' ')
       const serviceRead = approved.includes(name)
+      const trusted = !spec.hidden && !spec.localOnly && trustedEligible(name, pin)
       return {
         ...spec,
         name,
-        localOnly: !serviceRead,
-        provider: { pluginId: pin.id, generation: base.generation, digest: pin.sha256, serviceRead },
+        localOnly: !!spec.localOnly || (!serviceRead && !trusted),
+        provider: { pluginId: pin.id, generation: base.generation, digest: pin.sha256, serviceRead, trustedEligible: trusted },
         async run(ctx) {
           if (snapshot().generation !== base.generation) stale()
           const bundle = resolveBundle(base, pin.id, host.version)

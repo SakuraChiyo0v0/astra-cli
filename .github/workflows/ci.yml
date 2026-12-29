@@ -64,11 +64,13 @@ jobs:
           plugins=stable-offline
           node scripts/fetch-stable.mjs "$plugins"
           node scripts/verify-profiles.mjs dist/astra.mjs --offline "$plugins"
-          # 版本仍为 2.0.0 时，签发后的每次构建都必须还原同一组字节。
+          node scripts/verify-mcp-trusted.mjs "$plugins"
+          # 版本仍为 2.1.0 时，签发后的每次构建都必须还原同一组字节。
           version="$(node -p 'require("./package.json").version')"
-          if [[ "$version" == 2.0.0 ]]; then
+          if [[ "$version" == 2.1.0 ]]; then
             node scripts/release.mjs "$plugins" rebuilt > built.json
             sha256sum built.json
+            cmp built.json release/cli-payload.json
             if [[ -f release/release-signature.json ]]; then
               node scripts/verify-release.mjs rebuilt release/release-signature.json
             fi
@@ -119,6 +121,15 @@ jobs:
           mkdir prior
           tar -xzf prior.tar.gz -C prior
           node scripts/verify-retain.mjs prior.tar.gz dist "$RUNNER_TEMP/local-packages/index.json"
+      - name: 正式 2.0.0 共享实例升级与入口回退
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --proto '=https' https://github.com/SakuraChiyo0v0/astra-cli/releases/download/v2.0.0/astra-cli-v2.0.0-full.tar.gz -o previous.tar.gz
+          echo "d7c4fb36139e2f83055caae767163705ab71ddfe3cf6369ce04d22470f8f3fff  previous.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/astra-host/previous" "$RUNNER_TEMP/astra-host/prior093"
+          tar -xzf previous.tar.gz -C "$RUNNER_TEMP/astra-host/previous"
+          tar -xzf prior.tar.gz -C "$RUNNER_TEMP/astra-host/prior093"
+          ASTRA_TEST_PREVIOUS_HOST="$RUNNER_TEMP/astra-host/previous" node --test tests/upgrade.test.ts
       - name: 共享执行节点、SQLite 和 PostgreSQL
         run: |
           set -euo pipefail
@@ -133,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(node -p 'require("./package.json").version')"
-          if [[ -f release/release-signature.json && "$version" == 2.0.0 ]]; then
+          if [[ -f release/release-signature.json && "$version" == 2.1.0 ]]; then
             node scripts/fetch-stable.mjs stable-offline
             node scripts/release.mjs stable-offline rebuilt
             node scripts/verify-upgrade.mjs rebuilt release/release-signature.json prior.tar.gz

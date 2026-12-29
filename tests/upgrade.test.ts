@@ -20,7 +20,7 @@ import { PREVIEW_ROOT } from '../src/core/plugins/preview-root.ts'
 
 const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
 const sum = (name: string) => hash(readFileSync(name))
-function prepare() {
+function prepare(offline?: string) {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519')
   const der = publicKey.export({ type: 'spki', format: 'der' })
   // Windows runner 的 TEMP 可为短目录名。使用物理目录，升级器仍拒绝别名和链接。
@@ -30,9 +30,9 @@ function prepare() {
     home = join(root, '状态')
   const signature = join(root, 'release-signature.json')
   const upgrade = join(pack, 'upgrade.mjs')
-  const base = join(pack, 'releases', '2.0.0')
+  const base = join(pack, 'releases', '2.1.0')
   mkdirSync(pack)
-  cpSync(resolve('dist/releases/2.0.0'), base, { recursive: true })
+  cpSync(resolve('dist/releases/2.1.0'), base, { recursive: true })
   cpSync(resolve('dist/astra.mjs'), join(pack, 'astra.mjs'))
   const script = readFileSync('deploy/upgrade.mjs', 'utf8')
   assert.ok(script.includes(PREVIEW_ROOT.spki))
@@ -40,20 +40,21 @@ function prepare() {
     upgrade,
     script.replace(PREVIEW_ROOT.spki, der.toString('base64')).replace(PREVIEW_ROOT.keyId, hash(der)),
   )
+  if (offline) cpSync(offline, join(pack, 'plugins'), { recursive: true })
   const names = ['astra.mjs', 'legacy.json', ...readdirSync(join(base, 'chunks')).map((n) => 'chunks/' + n)].sort()
   const payload = Buffer.from(
     JSON.stringify({
       repository: 'SakuraChiyo0v0/astra-cli',
-      version: '2.0.0',
+      version: '2.1.0',
       assets: {
         'upgrade.mjs': sum(upgrade),
-        'astra-cli-v2.0.0.tar.gz': hash('summary'),
-        'astra-cli-v2.0.0-full.tar.gz': hash('full'),
+        'astra-cli-v2.1.0.tar.gz': hash('summary'),
+        'astra-cli-v2.1.0-full.tar.gz': hash('full'),
         SHA256SUMS: hash('sha'),
       },
       coreTree: hash(names.map((n) => sum(join(base, n)) + '  ' + n + '\n').join('')),
       stubSha256: sum(join(pack, 'astra.mjs')),
-      plugins: { sequence: 3, indexSha256: hash('fixture') },
+      plugins: { sequence: 3, indexSha256: offline ? sum(join(offline, 'index.json')) : hash('fixture') },
     }),
   )
   const sig = sign(null, Buffer.concat([Buffer.from('astra-cli-release/v1\n'), payload]), privateKey)
@@ -97,7 +98,7 @@ test('独立升级器校验签名和目标，拒绝陈旧计划，新实例显�
   run(['--accept-plan', hash('stale')], 'UPGRADE_STALE')
   assert.ok(!existsSync(home) && !existsSync(target))
   const result = run(['--accept-plan', plan.planDigest])
-  assert.equal(result.active, '2.0.0')
+  assert.equal(result.active, '2.1.0')
   assert.equal(sum(join(target, 'astra.mjs')), sum(join(pack, 'astra.mjs')))
   const token = sum(join(home, 'token'))
   run(['--dry-run', '--rollback'], 'UPGRADE_INELIGIBLE')
@@ -129,3 +130,52 @@ test('安装目录拒绝链接和重叠路径', (t) => {
   run(['--dry-run'], 'UPGRADE_PATH')
   assert.deepEqual(readdirSync(home), [])
 })
+
+// 真实 2.0.0 升级器只认正式签名。新宿主仍用本测试的隔离密钥，绝不改写发行目录。
+if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
+  test('共享只读实例从 0.93.0 经 2.0.0 升到 2.1.0，保留插件收据并可回退', t => {
+    const previous = resolve(process.env.ASTRA_TEST_PREVIOUS_HOST!)
+    const sig = resolve('release/v2.0.0-signature.json')
+    const { root, target, home, run, base, pack } = prepare(join(previous, 'plugins'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const stub = join(target, 'astra.mjs')
+    const switches = ['--shared-home', '--service-read', 'allow']
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ASTRA_|PG|NODE_OPTIONS)/i.test(k)))
+    Object.assign(env, { HOME: home, USERPROFILE: home, ASTRA_HOME: home })
+    function invoke(exe: string, args: string[]) {
+      const proc = spawnSync(process.execPath, [exe, ...args], { env, encoding: 'utf8', timeout: 60000 })
+      assert.equal(proc.status, 0, '隔离实例调用失败 ' + args[0])
+      return JSON.parse(proc.stdout).data
+    }
+    cpSync(join(previous, '..', 'prior093'), target, { recursive: true })
+    mkdirSync(home)
+    invoke(stub, ['auth', 'owner-token'])
+    const old = join(previous, 'upgrade.mjs')
+    assert.equal(sum(old), '9c20197dd2e48d0d7a5849df907cc8e8087f932dbbdc9e2cc0a37db94940645d')
+    const params = ['--signature', sig, '--target', target, '--home', home, ...switches]
+    const original = invoke(old, [...params, '--dry-run'])
+    const installed = invoke(old, [...params, '--accept-plan', original.planDigest])
+    assert.equal(installed.active, '2.0.0')
+    const receipt = join(home, 'plugins', 'upgrade-v2.json')
+    const unchanged = [sum(receipt), sum(join(home, 'token'))]
+    const saved = readFileSync(stub)
+    const opt = [...switches, '--prepare-only']
+    run([...opt, '--dry-run'], 'UPGRADE_INELIGIBLE')
+    cpSync(base, join(target, 'releases', '2.1.0'), { recursive: true })
+    for (const [action, expected] of [['', '2.1.0'], ['--rollback', '2.0.0'], ['--resume', '2.1.0']] as const) {
+      const flags = action ? [...opt, action] : opt
+      const plan = run([...flags, '--dry-run'])
+      assert.equal(plan.prior, '2.0.0')
+      const next = run([...flags, '--accept-plan', plan.planDigest])
+      const data = action === '--rollback' ? saved : readFileSync(join(pack, 'astra.mjs'))
+      assert.equal(next.activateSha256, hash(data))
+      assert.equal(next.packages, 28)
+      assert.equal(next.healthy, true)
+      writeFileSync(stub, data)
+      assert.equal(invoke(stub, ['version']).version, expected)
+      assert.deepEqual([sum(receipt), sum(join(home, 'token'))], unchanged)
+    }
+    writeFileSync(join(target, 'releases', '2.0.0', 'extra.mjs'), 'modified')
+    run([...opt, '--rollback', '--dry-run'], 'UPGRADE_INTEGRITY')
+  })
+}

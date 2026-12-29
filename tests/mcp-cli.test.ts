@@ -14,8 +14,12 @@ import { describeCommand, type Command } from '../src/core/command.ts'
 process.env.ASTRA_HOME = mkdtempSync(join(tmpdir(), 'astra-mcp-cli-'))
 const { route } = await import('./fixtures/compat-host.ts')
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/surface.json', import.meta.url), 'utf8'))
+const identityAdmin = [
+  'auth owner-token', 'auth role add', 'auth role grant', 'auth role revoke', 'auth principal grant',
+  'auth principal add', 'auth principal disable', 'auth principal purge', 'auth token create', 'auth token revoke',
+]
 const expected: string[] = fixture.commands.map((c: { command: string }) => c.command)
-  .filter((name: string) => !['mcp serve','job abandon','job legacy'].includes(name) && !name.startsWith('plugin '))
+  .filter((name: string) => !['mcp serve','job abandon','job legacy', ...identityAdmin].includes(name) && !name.startsWith('plugin '))
 const commands: Command[] = []
 for (const entry of await getCommandRegistry()) {
   const hit = await route(entry.name.split(' '))
@@ -31,6 +35,19 @@ test('CLI mode mirrors every public business command and declared option', () =>
   }
   assert.deepEqual(auditGrants(commands, [{ role: 'client', pattern: 'mcp.cli' }]).unknownGrants, [])
 })
+test('identity changes require trusted CLI mode, separate admin opt-in and exact grants', () => {
+  for (const name of identityAdmin) {
+    const cmd = commands.find(c => c.name === name)!
+    assert.ok(cmd)
+    const required = ['mcp.cli', 'mcp.trusted', 'mcp.identity-admin', scopeOf(name)]
+    assert.deepEqual(permitted([cmd], required), [cmd])
+    for (const missing of required)
+      assert.deepEqual(permitted([cmd], [...required.filter(g => g !== missing), '*', 'auth.*', 'mcp.*']), [])
+    assert.deepEqual(permitted([{ ...cmd, localOnly: true }], required), [])
+    assert.deepEqual(permitted([{ ...cmd, name: 'auth future' }], [...required, 'auth.future']), [])
+  }
+})
+
 test('CLI mode is explicit and still requires individual grants', () => {
   const names = (patterns: string[]) => permitted(commands, patterns).map(c => c.name)
   assert.deepEqual(names(['mcp.cli']), [])
@@ -93,7 +110,7 @@ test('CLI subprocess supports stdin, large responses and enforces revoked grants
     }
     try {
       const remoteHelp = (await run('help', [])).data.commands
-      assert.deepEqual(remoteHelp, fixture.commands.filter((c: {command:string}) => !['job abandon','job legacy'].includes(c.command) && !c.command.startsWith('plugin ')))
+      assert.deepEqual(remoteHelp, fixture.commands.filter((c: {command:string}) => !['job abandon','job legacy', ...identityAdmin].includes(c.command) && !c.command.startsWith('plugin ')))
       assert.match((await run('douyin login', [], 'not-a-credential')).error.message, /没从输入里找到/)
       assert.match((await run('douyin login', [])).error.message, /没有内容/)
       assert.equal((await run('config', ['set', 'music.quality', '320k'])).ok, true)

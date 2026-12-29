@@ -1,0 +1,104 @@
+// node scripts/verify-mcp-trusted.mjs <已验签的完整包/plugins>。只使用临时 SQLite 和本地 MCP。
+import { strict as assert } from 'node:assert'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { tools } from '../src/mcp.ts'
+import { setPinnedEntry } from '../src/core/entry.ts'
+import { permitted } from '../src/core/mcp-policy.ts'
+
+assert.equal(process.argv.length, 3, '请指定离线插件目录')
+const offline = resolve(process.argv[2])
+for (const key of Object.keys(process.env)) if (/^(?:ASTRA_|PG)/i.test(key)) delete process.env[key]
+const home = mkdtempSync(join(tmpdir(), 'astra-mcp-trusted-'))
+process.env.ASTRA_HOME = home
+process.env.ASTRA_DB_URL = 'sqlite:' + join(home, 'test.db')
+const entry = resolve(import.meta.dirname, '../dist/astra.mjs')
+function invoke(args, token) {
+  const env = token ? { ...process.env, ASTRA_TOKEN: token } : process.env
+  const r = spawnSync(process.execPath, [entry, ...args], { env, encoding: 'utf8', timeout: 20000 })
+  assert.ok(r.stdout, r.error?.message || 'CLI 未返回 JSON')
+  return JSON.parse(r.stdout)
+}
+function owner(...args) {
+  const r = invoke(args)
+  assert.ok(r.ok, args.slice(0, 2).join(' ') + ' ' + r.error?.code)
+  return r.data
+}
+try {
+  owner('auth', 'owner-token')
+  const install = ['plugin', 'install', '--offline', offline, '--preset', 'full', '--service-read', 'allow']
+  const preview = owner(...install, '--dry-run')
+  owner(...install, '--accept-plan', preview.planDigest)
+  owner('auth', 'role', 'add', 'desktop')
+  const grants = ['mcp.cli', 'mcp.trusted', 'help', 'music.template', 'bili.subscribe.list', 'music.get', 'bili.get',
+    'bili.history.sync', 'steam.library', 'lol.stats', 'music.search', 'auth.role.grant', 'mcp.identity-admin', 'plugin.install']
+  owner('auth', 'role', 'grant', 'desktop', ...grants)
+  owner('auth', 'principal', 'add', 'frontend', '--kind', 'service')
+  owner('auth', 'principal', 'grant', 'frontend', 'desktop')
+  const { token } = owner('auth', 'token', 'create', 'frontend')
+  assert.ok(token)
+  owner('auth', 'principal', 'add', 'chatbot', '--kind', 'bot')
+  owner('auth', 'role', 'add', 'chat')
+  owner('auth', 'role', 'grant', 'chat', 'bot.read', 'music.search', 'music.template', 'bili.history.stats',
+    'mcp.cli', 'mcp.trusted', 'music.*')
+  owner('auth', 'principal', 'grant', 'chatbot', 'chat')
+  const bot = owner('auth', 'token', 'create', 'chatbot').token
+  const botHelp = invoke(['help', 'music'], bot)
+  assert.deepEqual(botHelp.data.commands.map(c => c.command), ['music search'])
+  assert.equal(invoke(['music', 'template'], bot).error?.code, 'FORBIDDEN')
+  assert.equal(invoke(['bili', 'history', 'stats'], bot).error?.code, 'FORBIDDEN')
+  const { version, commands } = owner('help')
+  const url = pathToFileURL(join(import.meta.dirname, '../dist/releases', version, 'astra.mjs'))
+  const { route } = await import(url.href)
+  setPinnedEntry(url.href)
+  const pool = await Promise.all(commands.map(async c => (await route(c.command.split(' '))).command))
+  const visible = permitted(pool, grants)
+  assert.deepEqual(visible.map(c => c.name).sort(), [
+    'auth role grant', 'bili get', 'bili history sync', 'bili subscribe list', 'help', 'lol stats', 'music get', 'music search',
+    'music template', 'steam library',
+  ])
+  assert.deepEqual(permitted(pool, grants.filter(g => g !== 'mcp.trusted')).map(c => c.name).sort(), ['help', 'music search'])
+  assert.equal(invoke(['music', 'template'], token).error?.code, 'FORBIDDEN')
+  const server = tools(version, visible, route, token, true, undefined, true)
+  const client = new Client({ name: 'local-test', version: '1' })
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  await server.connect(b)
+  await client.connect(a)
+  async function run(command, args = []) {
+    const r = await client.callTool({ name: 'astra_run', arguments: { command, args } })
+    return JSON.parse(r.content[0].text)
+  }
+  try {
+    const help = await client.callTool({ name: 'astra_help', arguments: { query: 'music get' } })
+    assert.match(JSON.stringify(help.content), /--force/)
+    assert.deepEqual((await run('help', ['music'])).data.commands.map(c => c.command).sort(),
+      ['music get', 'music search', 'music template'])
+    assert.equal((await run('music template', ['--set', '{title}.{ext}'])).data?.status, 'updated')
+    assert.equal((await run('bili subscribe list')).ok, true)
+    assert.ok((await run('plugin install')).error)
+    const grant = ['chat', 'version']
+    assert.equal(invoke(['auth', 'role', 'grant', ...grant], token).error?.code, 'FORBIDDEN')
+    assert.equal((await run('auth role grant', grant)).ok, true)
+    assert.ok((await run('auth role revoke', grant)).error)
+    owner('auth', 'role', 'revoke', 'desktop', 'mcp.identity-admin')
+    assert.equal((await run('auth role grant', ['chat', 'help'])).error?.code, 'FORBIDDEN')
+    owner('auth', 'role', 'grant', 'desktop', 'mcp.identity-admin')
+    owner('auth', 'role', 'revoke', 'desktop', 'auth.role.grant')
+    assert.equal((await run('auth role grant', ['chat', 'help'])).error?.code, 'FORBIDDEN')
+    owner('auth', 'role', 'revoke', 'desktop', 'music.template')
+    assert.equal((await run('music template')).error?.code, 'FORBIDDEN')
+    owner('auth', 'role', 'revoke', 'desktop', 'mcp.trusted')
+    assert.equal((await run('bili subscribe list')).error?.code, 'FORBIDDEN')
+    console.log(JSON.stringify({ ok: true, version, commands: pool.length, trusted: visible.length }))
+  } finally {
+    await client.close()
+    await server.close()
+  }
+} finally {
+  rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+}

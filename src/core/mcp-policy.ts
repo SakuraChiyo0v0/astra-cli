@@ -1,6 +1,6 @@
 import { writeOptions } from './plugins/readonly.ts'
 import { describeCommand, type Command } from './command.ts'
-import { scopeOf, matchScope } from './auth.ts'
+import { scopeOf, matchScope, identityAdmin, delegatedIdentityAdmin, trustedMode } from './auth.ts'
 
 // Restricted clients keep the original list even if their role has wildcard grants.
 // CLI mode requires a literal opt-in *and* the CLI scope for each command.
@@ -51,12 +51,19 @@ const flags = new Set([
   'id',
   'hot',
 ])
+export function trustedPlugin(c: Command, trusted: boolean) {
+  return trusted && !c.localOnly && !c.hidden && c.provider?.trustedEligible === true
+}
+
 export function permitted(pool: Command[], grants: string[]) {
   const full = cliMode(grants)
+  const trusted = trustedMode(grants)
   return pool.filter((c) => {
     if (c.hidden || c.localOnly || c.name === 'mcp serve') return false
+    if (identityAdmin(c.name)) return !c.provider && delegatedIdentityAdmin(c.name, grants)
     const scope = scopeOf(c.name)
     if (c.provider) {
+      if (trustedPlugin(c, trusted)) return grants.includes(scope)
       return (
         c.provider.serviceRead &&
         grants.includes(scope) &&
@@ -67,11 +74,11 @@ export function permitted(pool: Command[], grants: string[]) {
     return (full || catalog.has(scope)) && grants.some((g) => matchScope(g, scope))
   })
 }
-export function discover(pool: Command[], query = '', offset = 0, full = false) {
+export function discover(pool: Command[], query = '', offset = 0, full = false, trusted = false) {
   const q = query.trim().toLowerCase()
   if (!q) return { domains: [...new Set(pool.map((c) => c.name.split(' ')[0]))], count: pool.length }
   const exact = pool.find((c) => c.name === q)
-  if (exact && full && exact.provider) return describeCommand({
+  if (exact && full && exact.provider && !trustedPlugin(exact, trusted)) return describeCommand({
     ...exact, options:Object.fromEntries(Object.entries(exact.options??{}).filter(([key])=>!writeOptions.has(key))),
     usage:exact.usage.split(' [--')[0]!,notes:undefined,
   })
@@ -93,8 +100,8 @@ export function discover(pool: Command[], query = '', offset = 0, full = false) 
     next: found.length > offset + 10 ? offset + 10 : undefined,
   }
 }
-export function validateArgs(c: Command, args: string[], full = false) {
-  if(c.provider && args.some(a=>a.startsWith('--') && writeOptions.has(a.slice(2).split('=')[0]!))) return false
+export function validateArgs(c: Command, args: string[], full = false, trusted = false) {
+  if(c.provider && !trustedPlugin(c, full && trusted) && args.some(a=>a.startsWith('--') && writeOptions.has(a.slice(2).split('=')[0]!))) return false
   if (c.name.startsWith('github ') && args.some(a => a.split('=')[0] === '--notify')) return false
   // In CLI mode parseCommandArgs is authoritative. Never let a global flag
   // cause the CLI to dispatch a different command than the checked route.

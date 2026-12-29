@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { allowedPatterns, findPrincipal, resolveToken, scopeOf } from '../src/core/auth.ts'
+import { trustedMode, identityAdmin, allowedPatterns, findPrincipal, resolveToken, scopeOf } from '../src/core/auth.ts'
 import { dialectOf, sqlitePath } from '../src/core/db/adapter.ts'
 import { dbUrl, openDatabase } from '../src/core/db/index.ts'
 import { readToken } from '../src/core/identity.ts'
@@ -15,7 +15,7 @@ import { serviceCommands, snapshot } from '../src/core/plugins/state.ts'
 import { acceptsService } from '../src/mcp.ts'
 
 const scopes = (commands) => commands.map((c) => scopeOf(c.name)).sort()
-const switches = new Set(['mcp.cli', 'assets.read-owner'])
+const switches = new Set(['mcp.cli', 'mcp.trusted', 'mcp.identity-admin', 'bot.read', 'assets.read-owner'])
 
 export function diagnose(pool, grants, { reviewed = new Set(), allowlist = 'unknown' } = {}) {
   const commands = pool.filter((c) => !c.hidden)
@@ -33,13 +33,21 @@ export function diagnose(pool, grants, { reviewed = new Set(), allowlist = 'unkn
     serviceNotListed: [],
     notPresent: grants.filter((s) => !s.includes('*') && !s.includes('._') && !switches.has(s) && !names.has(s)),
   }
+  // 只模拟增加 mcp.trusted 一个开关，不合成新业务权限。
+  const trustedPreview = cliMode(grants) && !trustedMode(grants) && allowlist !== 'excluded'
+    ? permitted(commands, [...grants, 'mcp.trusted']).filter(c => c.provider?.trustedEligible || identityAdmin(c.name))
+    : []
   const visible = []
   for (const c of commands) {
     const scope = scopeOf(c.name)
     if (allowed.has(c)) {
       if (allowlist === 'excluded') excluded.serviceNotListed.push(scope)
       else visible.push(scope)
-    } else if (c.provider && !c.provider.serviceRead && reviewed.has(scope)) excluded.approvalRequired.push(scope)
+    } else if (c.provider?.trustedEligible && trustedMode(grants) && possible.has(c))
+      excluded.exactGrantRequired.push(scope)
+    else if (c.provider && !c.provider.serviceRead && reviewed.has(scope)) excluded.approvalRequired.push(scope)
+    else if (identityAdmin(c.name) && !c.localOnly)
+      (possible.has(c) ? excluded.exactGrantRequired : excluded.restrictedMode).push(scope)
     else if (c.localOnly || c.name === 'mcp serve' || (c.provider && !c.provider.serviceRead))
       excluded.localOnly.push(scope)
     else if (!possible.has(c)) excluded.restrictedMode.push(scope)
@@ -48,10 +56,14 @@ export function diagnose(pool, grants, { reviewed = new Set(), allowlist = 'unkn
   }
   for (const group of Object.values(excluded)) group.sort()
   return {
-    mode: cliMode(grants) ? 'cli' : 'restricted',
+    mode: trustedMode(grants) ? 'trusted' : cliMode(grants) ? 'cli' : 'restricted',
     allowlist,
     commands: commands.length,
     visible: visible.sort(),
+    trustedPreview: {
+      added: scopes(trustedPreview.filter(c => !allowed.has(c))),
+      expanded: scopes(trustedPreview.filter(c => allowed.has(c))),
+    },
     missing: [...excluded.exactGrantRequired, ...excluded.missingGrant].sort(),
     excluded,
   }

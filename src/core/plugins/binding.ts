@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
-import { authorize, resolveToken, scopeOf, allowedPatterns } from '../auth.ts'
+import { trustedEligible } from './access.ts'
+import { trustedMode, authorize, resolveToken, scopeOf, allowedPatterns } from '../auth.ts'
 import { openDatabase } from '../db/index.ts'
 import { currentIdentity, currentToken } from '../identity.ts'
 import { AstraError } from '../errors.ts'
@@ -40,13 +41,16 @@ export async function checkAccess(bundle: Bundle, command: string, job?: JobBind
   const token = currentToken()
   const who = currentIdentity()
   if (!token || !who.tokenId) forbidden()
+  const delegated = who.kind === 'service' && who.trustedPluginCommand === command && !job
   if (who.kind === 'service') {
     const live = snapshot()
     if (
       live.generation !== bundle.base.generation ||
-      !live.body.biliService ||
-      live.body.biliService !== serviceKey(live.body.packages) ||
-      !serviceCommands.includes(command)
+      (delegated
+        ? !trustedEligible(command, bundle.pin) || bundle.pin.id !== command.split(' ')[0]
+        : !live.body.biliService ||
+          live.body.biliService !== serviceKey(live.body.packages) ||
+          !serviceCommands.includes(command))
     )
       forbidden()
   } else if (who.kind !== 'owner' || who.source !== 'file') forbidden()
@@ -64,11 +68,11 @@ export async function checkAccess(bundle: Bundle, command: string, job?: JobBind
     )
       forbidden()
     const scope = scopeOf(command)
-    if (
-      !(await authorize(db, hit.principal, scope)).allowed ||
-      (who.kind === 'service' && !(await allowedPatterns(db, hit.principal)).includes(scope))
-    )
-      forbidden()
+    if (!(await authorize(db, hit.principal, scope)).allowed) forbidden()
+    if (who.kind === 'service') {
+      const grants = await allowedPatterns(db, hit.principal)
+      if (!grants.includes(scope) || (delegated && !trustedMode(grants))) forbidden()
+    }
   } finally {
     await db.conn.close()
   }
