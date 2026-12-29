@@ -315,14 +315,36 @@ function parseOptions(argv) {
   )
   return values
 }
-function retainCheck(doctor, { legacy, preset, sequence }) {
+// 2.0 的完整安装收据锁定 stable-3。只认可下列由正式签名索引核实的独立升级。
+// 不改写收据，不降级插件。升级和回退都要验证当前字节、签名批次、代数及原始清单。
+const approvedUpdates = new Map([
+  ['github', { sequence: 4, version: '1.1.0',
+    sha256: '30253ec82909e22f6338bcb18e956af9528e662e2c9edc4d149a2c9fd8fb763c',
+    original: '9a2304fbc694f56cbce08838fb21a1df743a8007888f2fbb742981ce07625594' }],
+  ['vr', { sequence: 5, version: '1.1.0',
+    sha256: '7ba2310228b86861430636ee00b3e1edba218a593ef03d92db95a6ceeb1274b1',
+    original: 'e4b60a8fc600ec00eb2770b939e57eec0e214dc03c546caa37dbe43fd6b4b534' }],
+])
+export function verifyRetainedPackages(doctor, mode, expected) {
+  const { legacy, preset, sequence, fromV2 } = mode
   const items = doctor.items
   check(
     doctor.healthy &&
       items.length === (preset === 'full' ? 28 : 0) &&
-      items.every((i) => i.active && i.enabled && i.signedAtSequence === sequence),
+      items.every((i) => i.active && i.enabled) && new Set(items.map(i => i.id)).size === items.length,
     'UPGRADE_BLOCKED',
   )
+  let generation = preset === 'full' ? 1 : 0
+  const baseline = items.map(item => {
+    if (item.signedAtSequence === sequence) return item
+    const known = approvedUpdates.get(item.id)
+    check(fromV2 && preset === 'full' && sequence === 3 && item.source === 'stable' && known &&
+      item.signedAtSequence === known.sequence && item.version === known.version &&
+      item.sha256 === known.sha256, 'UPGRADE_BLOCKED')
+    generation++
+    return { ...item, version: '1.0.0', sha256: known.original }
+  })
+  check(doctor.generation === generation && pkgStamp(baseline) === expected, 'UPGRADE_BLOCKED')
   if (legacy) check(doctor.retained?.available && doctor.retained.version === prior, 'UPGRADE_BLOCKED')
   const pending = [...Object.values(doctor.domainJobs).flat(), ...(doctor.jobs ?? [])]
   check(
@@ -521,7 +543,7 @@ function upgrade(args, trial) {
     check(state.incompatibleJobs === 0, 'UPGRADE_BLOCKED')
     if (record) check(state.scheduleDigest === record.scheduleDigest, 'UPGRADE_BLOCKED')
   }
-  const checkMode = { legacy, preset, sequence: doc.plugins.sequence }
+  const checkMode = { legacy, preset, sequence: doc.plugins.sequence, fromV2 }
   const command = [
     'plugin',
     'install',
@@ -538,9 +560,7 @@ function upgrade(args, trial) {
   if (ready || record?.ready) {
     const health = checkup
     check(health, 'UPGRADE_BLOCKED')
-    const items = rebind ? verifyNodeTransfer(health) : retainCheck(health, checkMode)
-    if (!rebind)
-      check(health.generation === (full ? 1 : 0) && record.packageStamp === pkgStamp(items), 'UPGRADE_BLOCKED')
+    const items = rebind ? verifyNodeTransfer(health) : verifyRetainedPackages(health, checkMode, record.packageStamp)
     oldState = fingerprint(health)
     preview = {
       packages: items.map(({ id, version, sha256 }) => ({ id, version, sha256 })),
@@ -641,9 +661,7 @@ function upgrade(args, trial) {
       check(post.planDigest === approval.planDigest && post.generation === 1, 'UPGRADE_STALE')
     }
     const health = inspectMigration(exe, home)
-    const locked = rebind ? verifyNodeTransfer(health) : retainCheck(health, checkMode)
-    if (!rebind)
-      check(health.generation === (full ? 1 : 0) && pkgStamp(locked) === planned.packageStamp, 'UPGRADE_BLOCKED')
+    const locked = rebind ? verifyNodeTransfer(health) : verifyRetainedPackages(health, checkMode, planned.packageStamp)
     if (oldState) check(fingerprint(health) === oldState, 'UPGRADE_STALE')
     check(fingerprint(health.migration) === fingerprint(state), 'UPGRADE_STALE')
     unchanged()
@@ -676,31 +694,34 @@ function upgrade(args, trial) {
   }
 }
 
-let trial
-try {
-  trial = mkdtempSync(join(realpathSync.native(tmpdir()), 'astra-upgrade-'))
-  const data = upgrade(process.argv.slice(2), trial)
-  process.stdout.write(JSON.stringify({ ok: true, data }) + '\n')
-} catch (err) {
-  const error = err instanceof Problem ? err : new Problem('UPGRADE_IO')
-  process.exitCode = 3
-  process.stdout.write(
-    JSON.stringify({
-      ok: false,
-      error: {
-        code: error.code,
-        message: error.message,
-        ...(error.causeCode ? { hostCode: error.causeCode } : {}),
-        hint: '先检查目标和本机 owner 状态，再重新执行 --dry-run；不要删除旧版本目录或重新生成已有令牌',
-        retryable: ['UPGRADE_BUSY', 'UPGRADE_STALE'].includes(error.code),
-      },
-    }) + '\n',
-  )
-} finally {
-  if (trial)
-    try {
-      rmSync(trial, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 })
-    } catch {
-      process.stderr.write('临时升级目录需要本机清理\n')
-    }
+if (process.argv[1] && resolve(process.argv[1]) === self) main()
+function main() {
+  let trial
+  try {
+    trial = mkdtempSync(join(realpathSync.native(tmpdir()), 'astra-upgrade-'))
+    const data = upgrade(process.argv.slice(2), trial)
+    process.stdout.write(JSON.stringify({ ok: true, data }) + '\n')
+  } catch (err) {
+    const error = err instanceof Problem ? err : new Problem('UPGRADE_IO')
+    process.exitCode = 3
+    process.stdout.write(
+      JSON.stringify({
+        ok: false,
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.causeCode ? { hostCode: error.causeCode } : {}),
+          hint: '先检查目标和本机 owner 状态，再重新执行 --dry-run；不要删除旧版本目录或重新生成已有令牌',
+          retryable: ['UPGRADE_BUSY', 'UPGRADE_STALE'].includes(error.code),
+        },
+      }) + '\n',
+    )
+  } finally {
+    if (trial)
+      try {
+        rmSync(trial, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 })
+      } catch {
+        process.stderr.write('临时升级目录需要本机清理\n')
+      }
+  }
 }

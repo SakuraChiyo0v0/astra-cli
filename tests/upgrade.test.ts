@@ -179,3 +179,5 @@ if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
     run([...opt, '--rollback', '--dry-run'], 'UPGRADE_INTEGRITY')
   })
 }
+
+await import(new URL('./upgrade-retained.test.mjs', import.meta.url).href)
