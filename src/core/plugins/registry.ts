@@ -213,6 +213,16 @@ export function knownIndex(): SignedIndex | undefined {
   }
 }
 
+/** 按安装时的批次验签，不能用更新索引为早期未签发的版本背书。 */
+export function cachedStable(sequence: number) {
+  const dir = String(sequence).padStart(10, '0')
+  const bytes = readLocal(inside(journal(), dir, 'index.json'), maxIndex)
+  const doc = verifyIndex(bytes, PREVIEW_ROOT, null)
+  if (doc.sequence !== sequence || doc.channel !== 'stable') integrity('缺少对应的正式签名索引')
+  // 发行清单绑定整个签名文件，历史连续性校验使用签名内的正文摘要。
+  return { ...doc, fileSha256: hash(bytes) }
+}
+
 function observe(doc: SignedIndex, bytes: Buffer, dryRun: boolean) {
   const old = knownIndex()
   checkHistory(doc, old)
