@@ -14,10 +14,22 @@ import { gunzipSync } from 'node:zlib'
 import { extract } from 'tar-stream'
 import { verifyRelease } from './verify-release.mjs'
 
-const [assets, signature, archive, scratch] = process.argv.slice(2)
+const args = process.argv.slice(2)
+const containers = args.at(-1) === '--containers'
+if (containers) {
+  args.pop()
+  assert.ok(
+    process.platform === 'linux' &&
+      process.env.GITHUB_ACTIONS === 'true' &&
+      process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+      process.getuid() > 0,
+    '容器验收仅用于非 root 的 GitHub 托管 Linux runner',
+  )
+}
+const [assets, signature, archive, scratch] = args
 assert.ok(
-  assets && signature && archive && process.argv.length <= 6,
-  '用法 node scripts/verify-upgrade-postgres.mjs <发行目录> <签名> <官方 0.93.0 归档> [临时目录]',
+  assets && signature && archive && args.length <= 4,
+  '用法 node scripts/verify-upgrade-postgres.mjs <发行目录> <签名> <官方 0.93.0 归档> [临时目录] [--containers]',
 )
 for (const k of Object.keys(process.env)) if (/^(?:PG|ASTRA_)/i.test(k)) delete process.env[k]
 const { default: pg } = await import('pg')
@@ -34,7 +46,8 @@ const stub = join(target, 'astra.mjs')
 const prior = join(target, 'releases', '0.93.0', 'astra.mjs')
 const oldToken = join(home, 'token'),
   urlFile = join(home, 'db-url')
-const silent = join(home, 'music', 'silence.flac')
+const silent = join(containers ? join(root, 'media') : join(home, 'music'), 'silence.flac')
+let socketDir
 const env = {
   ...Object.fromEntries(
     Object.entries(process.env).filter(([k]) =>
@@ -154,22 +167,36 @@ async function database() {
     listener.close()
     await once(listener, 'close')
   }
+  // 容器仅挂载专用短目录中的 Unix 套接字，不向宿主或容器开放 TCP。
+  if (containers) socketDir = mkdtempSync('/tmp/astra-pg-')
   writeFileSync(
     join(cluster, 'postgresql.auto.conf'),
-    "listen_addresses='127.0.0.1'\nunix_socket_directories=''\nport=" + port + '\n',
+    (containers
+      ? "listen_addresses=''\nunix_socket_directories='" + socketDir + "'\nunix_socket_permissions=0700\n"
+      : "listen_addresses='127.0.0.1'\nunix_socket_directories=''\n") +
+      'port=' +
+      port +
+      '\n',
   )
   run('pg_ctl', ['-D', cluster, '-l', join(root, 'postgres.log'), '-w', '-t', '30', 'start'])
-  const url = new URL('postgres://127.0.0.1:' + port + '/postgres')
+  const url = new URL(
+    'postgres://' + (containers ? encodeURIComponent(socketDir) : '127.0.0.1') + ':' + port + '/postgres',
+  )
   url.username = 'fixture'
   url.password = secret
   client = new pg.Client({ connectionString: url.href, connectionTimeoutMillis: 5000 })
   await client.connect()
   const [db] = await sql(
-    "select current_setting('data_directory') as dir,host(inet_server_addr()) as address,inet_server_port() as port",
+    "select current_setting('data_directory') as dir,host(inet_server_addr()) as address,inet_server_port() as port,current_setting('listen_addresses') as listen,current_setting('port') as configured,current_setting('unix_socket_directories') as sockets",
   )
   assert.ok(
-    db.address === '127.0.0.1' &&
-      Number(db.port) === port &&
+    (containers
+      ? db.address === null &&
+        db.port === null &&
+        db.listen === '' &&
+        Number(db.configured) === port &&
+        db.sockets === socketDir
+      : db.address === '127.0.0.1' && Number(db.port) === port) &&
       realpathSync.native(db.dir) === realpathSync.native(cluster),
     '临时数据库身份不符',
   )
@@ -184,7 +211,11 @@ async function database() {
   assert.ok(cli('db', 'migrate').url.includes('***'), '数据库地址必须脱敏')
   cli('jobs')
   assert.ok(!existsSync(join(home, 'astra.db')))
-  progress('已核对临时 PostgreSQL 的实际数据目录、端口和回环地址，旧版从隔离 db-url 打开数据库')
+  progress(
+    containers
+      ? '临时 PostgreSQL 仅开放已核验的 Unix 套接字，旧版从独立 db-url 打开数据库'
+      : '已核对临时 PostgreSQL 的实际数据目录、端口和回环地址，旧版从隔离 db-url 打开数据库',
+  )
 }
 async function seed() {
   mkdirSync(dirname(silent), { recursive: true })
@@ -201,7 +232,14 @@ async function seed() {
   }
   await sql(
     "insert into tracks(platform,native_id,title,artists,duration_ms,file_path,format,quality,bytes,created_at) values ('wy',$1,$2,$3,1000,$4,'flac','flac',$5,$6)",
-    [track.id, track.title, JSON.stringify(track.artists), silent, readFileSync(silent).length, stamp],
+    [
+      track.id,
+      track.title,
+      JSON.stringify(track.artists),
+      containers ? '/media/silence.flac' : silent,
+      readFileSync(silent).length,
+      stamp,
+    ],
   )
   for (let i = 0; i < 19; i++) {
     const id = String(123400 + i)
@@ -346,8 +384,31 @@ try {
   await unpack(archive, target)
   await database()
   await seed()
-  await migration()
-  await resume()
+  if (containers) {
+    const { verifyContainers } = await import('./verify-upgrade-containers.mjs')
+    calls += await verifyContainers({
+      root,
+      pack,
+      target,
+      home,
+      stub,
+      silent,
+      oldToken,
+      urlFile,
+      socketDir,
+      signature: resolve(signature),
+      payload,
+      sum,
+      snapshot,
+      progress,
+      waitFor,
+      privateData,
+    })
+    assert.equal(connections, 0)
+  } else {
+    await migration()
+    await resume()
+  }
 } catch (error) {
   process.exitCode = 1
   console.error(
@@ -367,6 +428,7 @@ try {
   if (existsSync(join(cluster, 'postmaster.pid')))
     run('pg_ctl', ['-D', cluster, '-w', '-t', '30', '-m', 'fast', 'stop'])
   if (!existsSync(join(cluster, 'postmaster.pid'))) {
+    if (socketDir) rmSync(socketDir, { recursive: true, force: true })
     rmSync(urlFile, { force: true })
     rmSync(oldToken, { force: true })
     const { rm } = await import('node:fs/promises')

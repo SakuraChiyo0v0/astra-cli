@@ -443,9 +443,9 @@ const CORE_COMMANDS: Command[] = [
   },
   {
     name: 'mcp serve', summary: 'Serve Astra MCP over HTTPS', usage: 'astra mcp serve', maxArgs: 0,
-    async run() {
+    async run({ signal }) {
       const { serve } = await import('./mcp.ts')
-      await serve(version(), () => catalog(true).then(c => c.all), route)
+      await serve(version(), () => catalog(true).then(c => c.all), route, signal)
       return { data: { transport: 'streamable-http' } }
     },
   },

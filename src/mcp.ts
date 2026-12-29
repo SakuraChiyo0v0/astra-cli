@@ -1,6 +1,7 @@
 import { WebSocketServer, createWebSocketStream } from 'ws'
 import { Duplex } from 'node:stream'
-import { createServer as createListener } from 'node:net'
+import { createServer as createListener, type Server, type Socket } from 'node:net'
+import { once } from 'node:events'
 import { createServer as createUpgradeServer } from 'node:http'
 import { createServer } from 'node:https'
 import { readFileSync } from 'node:fs'
@@ -56,7 +57,7 @@ function execute(
     child.stdin?.end(input)
   })
 }
-export function tools(version: string, pool: Command[], route: Route, token: string, full = false) {
+export function tools(version: string, pool: Command[], route: Route, token: string, full = false, shutdown?: AbortSignal) {
   const server = new McpServer({ name: 'astra', version })
   server.registerTool(
     'astra_help',
@@ -98,7 +99,8 @@ export function tools(version: string, pool: Command[], route: Route, token: str
       }
       try {
         const result = JSON.parse(
-          await execute(argv, token, extra.signal, handoff(c, full ? 'mcp.cli' : 'mcp'), full ? stdin : undefined),
+          await execute(argv, token, shutdown ? AbortSignal.any([extra.signal, shutdown]) : extra.signal,
+            handoff(c, full ? 'mcp.cli' : 'mcp'), full ? stdin : undefined),
         )
         if ((command === 'db ping' || command.startsWith('lib ')) && result.data) delete result.data.url
         if (command === 'douyin whoami' && result.data) delete result.data.file
@@ -115,18 +117,20 @@ export function acceptsService(list: string, name: string) {
   return name.length > 0 && list.split(',').some(item => item.trim() === name)
 }
 
-export async function serve(version: string, pool: () => Promise<Command[]>, route: Route) {
+export async function serve(version: string, pool: () => Promise<Command[]>, route: Route, signal?: AbortSignal) {
   const { ASTRA_MCP_CERT: cert, ASTRA_MCP_KEY: key, ASTRA_MCP_PRINCIPAL: principal } = process.env
   if (!cert || !key || !principal) throw new Error('Set ASTRA_MCP_CERT, ASTRA_MCP_KEY and ASTRA_MCP_PRINCIPAL')
-  const db = await openAuth()
+  const tls = { cert: readFileSync(cert), key: readFileSync(key), minVersion: 'TLSv1.2' as const }
+  const shutdown = new AbortController()
   let active = 0
   const http = createServer(
-    { cert: readFileSync(cert), key: readFileSync(key), minVersion: 'TLSv1.2' },
+    tls,
     async (req, res) => {
       function stop(status: number) {
         res.writeHead(status)
         res.end()
       }
+      if (signal?.aborted) return stop(503)
       if (req.url !== '/mcp') return stop(404)
       if (req.headers.origin !== undefined) return stop(403)
       if (req.method !== 'POST') {
@@ -141,7 +145,7 @@ export async function serve(version: string, pool: () => Promise<Command[]>, rou
         const who = await resolveToken(db, token)
         if (!who || who.principal.kind !== 'service' || !acceptsService(principal, who.principal.name)) return stop(401)
         const grants = await allowedPatterns(db, who.principal)
-        const server = tools(version, permitted(await pool(), grants), route, token, cliMode(grants))
+        const server = tools(version, permitted(await pool(), grants), route, token, cliMode(grants), shutdown.signal)
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
@@ -163,9 +167,42 @@ export async function serve(version: string, pool: () => Promise<Command[]>, rou
   http.maxConnections = 32
   const port = Number(process.env.ASTRA_MCP_PORT ?? 9120)
   const host = process.env.ASTRA_MCP_HOST ?? '127.0.0.1'
+  const db = await openAuth()
+
+  // 只跟踪真正监听端口的服务器，覆盖 TLS 握手、长连接和 WebSocket 的底层套接字。
+  async function listen(listener: Server) {
+    const sockets = new Set<Socket>()
+    listener.on('connection', (socket) => {
+      sockets.add(socket)
+      socket.once('close', () => sockets.delete(socket))
+    })
+    try {
+      signal?.throwIfAborted()
+      listener.listen(port, host)
+      await once(listener, 'listening')
+    } catch (error) {
+      await db.conn.close()
+      throw error
+    }
+    const stop = () => {
+      const disconnect = () => {
+        shutdown.abort()
+        for (const socket of sockets) socket.destroy()
+      }
+      const deadline = setTimeout(disconnect, 3000)
+      deadline.unref()
+      listener.close(() => {
+        clearTimeout(deadline)
+        shutdown.abort()
+        void db.conn.close().catch(() => { process.exitCode = 1 })
+      })
+      if (active === 0) disconnect()
+    }
+    if (signal?.aborted) stop()
+    else signal?.addEventListener('abort', stop, { once: true })
+  }
   if (process.env.ASTRA_MCP_TLS_UPGRADE !== '1') {
-    http.listen(port, host)
-    return
+    return listen(http)
   }
   // HTTP-only service discovery can negotiate TLS; never handle plaintext MCP.
   const negotiation = createUpgradeServer({maxHeaderSize: 8192}, (_req,res) => {
@@ -206,5 +243,5 @@ export async function serve(version: string, pool: () => Promise<Command[]>, rou
     })
   })
   listener.maxConnections = 32
-  listener.listen(port,host)
+  return listen(listener)
 }

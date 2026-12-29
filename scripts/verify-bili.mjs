@@ -559,7 +559,11 @@ async function serviceChecks() {
     if (server.exitCode === null && server.signalCode === null) {
       const stop = once(server, 'close')
       server.kill()
-      await stop
+      if (!(await Promise.race([stop, delay(8000, null, { ref: false })]))) {
+        server.kill('SIGKILL')
+        await stop
+        throw new Error('MCP 服务未在收到停止信号后释放端口')
+      }
     }
   }
   step('真实本地 HTTPS MCP 两个工具，角色变化、旧调用、禁用和重新启用均无需重启')

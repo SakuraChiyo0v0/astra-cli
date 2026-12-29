@@ -31,8 +31,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg python3-pil
+          opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends ffmpeg python3-pil
           mkdir "$RUNNER_TEMP/media-python"
           ln -s /usr/bin/python3 "$RUNNER_TEMP/media-python/python3"
           "$RUNNER_TEMP/media-python/python3" -c 'import PIL, sqlite3'
@@ -95,8 +96,9 @@ jobs:
       - name: 准备数据库和媒体工具
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg postgresql openssl
+          opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends ffmpeg postgresql openssl
           pg_config --bindir >> "$GITHUB_PATH"
       - name: 从两个独立仓库构建核心、兼容入口和本地测试包
         run: |
@@ -122,7 +124,10 @@ jobs:
           set -euo pipefail
           node scripts/verify-shared.mjs dist/astra.mjs
           node scripts/verify-domain-jobs.mjs dist/astra.mjs "$RUNNER_TEMP/local-packages/index.json" "$RUNNER_TEMP" .data/plugin-source --with-postgres
+      - name: HTTPS 和 WebSocket 升级监听器的单次信号停服
+        run: node scripts/verify-mcp-stop.mjs dist/astra.mjs
       - name: Bilibili 登录、媒体、调度、HTTPS MCP 与升级
+        timeout-minutes: 10
         run: node scripts/verify-bili.mjs "$RUNNER_TEMP/local-packages/index.json" prior/astra.mjs "$RUNNER_TEMP" --with-postgres
       - name: 正式签名的全量安装、旧安装接管、回退和共享挂载
         run: |
@@ -133,4 +138,5 @@ jobs:
             node scripts/release.mjs stable-offline rebuilt
             node scripts/verify-upgrade.mjs rebuilt release/release-signature.json prior.tar.gz
             node scripts/verify-upgrade-postgres.mjs rebuilt release/release-signature.json prior.tar.gz
+            node scripts/verify-upgrade-postgres.mjs rebuilt release/release-signature.json prior.tar.gz --containers
           fi
