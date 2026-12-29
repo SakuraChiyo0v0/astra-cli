@@ -75,6 +75,27 @@ function read<T>(fn: (db: DatabaseSync) => T, fallback: T): T {
 }
 export function snapshot() { return read(current, empty()) }
 
+// 迁移时从同一份注册库读历史。仅允许初装、更新以及向原预设追加已签名插件。
+export function updateHistory(base: Snapshot) {
+  return read((db) => {
+    const steps: Snapshot[] = []
+    for (const row of db.prepare('SELECT * FROM plugin_generations ORDER BY generation').iterate()) {
+      const previous = steps.length
+      if (row.generation !== previous + 1 || row.parent !== (previous || null) ||
+          (previous ? !['update', 'install'].includes(String(row.reason)) : row.reason !== 'install')) return
+      if (previous && row.reason === 'install') {
+        const before = steps[previous - 1]!.body.packages
+        const after = parse(row).body.packages
+        if (after.length <= before.length ||
+            before.some(pin => JSON.stringify(after.find(p => p.id === pin.id)) !== JSON.stringify(pin))) return
+      }
+      steps.push(parse(row))
+    }
+    if (steps.length !== base.generation || JSON.stringify(steps.at(-1)?.body) !== JSON.stringify(base.body)) return
+    return steps
+  }, undefined)
+}
+
 export function snapshotAt(generation: number) {
   const value = read(
     (db) => parse(db.prepare('SELECT * FROM plugin_generations WHERE generation=?').get(generation)),
