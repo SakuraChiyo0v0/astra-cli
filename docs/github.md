@@ -30,7 +30,11 @@ astra github library organize --preview --plan plan.json
 astra github library organize --apply --plan plan.json
 ```
 
-不带方案时，按仓库名、简介和主题生成候选，优先保留已有列表。查看 JSON 的 `data.items` 获取判断依据，取 `data.plan` 保存为独立的 UTF-8 JSON 文件。草稿默认全部暂缓。逐个核实主分类，仅将同意的项目改为 `"hold":false`。例如在 PowerShell 7 中可以运行以下命令生成新草稿。
+不带方案时，按仓库名、简介和主题生成候选。主分类使用 AI、开发与部署、实用软件、影音阅读、游戏与 VR。SakuraRepo 单独保留为手动维护的个人项目集合。已知旧分类折叠到对应大类，其他已有列表沿用原名。无法判断时显示「待分类」。
+
+细分标签保留在 `data.items[].tags`，可以用 `astra github library 影音阅读 哔哩哔哩` 组合搜索。检索使用本地快照的规则标签，实际列表成员以 `astra github library lists` 为准。合并列表后请重新生成方案，旧方案中的显式名称仍可能重建旧列表。
+
+查看 JSON 的 `data.items` 获取判断依据，取 `data.plan` 保存为独立的 UTF-8 JSON 文件。草稿默认全部暂缓。逐个核实主分类，仅将同意的项目改为 `"hold":false`。例如在 PowerShell 7 中可以运行以下命令生成新草稿。
 
 ```powershell
 $result = astra github library organize --preview | ConvertFrom-Json
