@@ -104,3 +104,18 @@ test('结构化查询只解析获批表和列，使用参数绑定，禁止原�
     assert.throws(()=>compileReads([{...base,...patch}],permissions),{code:'INVALID_INPUT'})
   assert.throws(()=>compileReads(Array(5).fill(base),permissions),{code:'INVALID_INPUT'})
 })
+
+test('时段筛选和整数游标都使用绑定参数，不能跨权限或拼接表达式',()=>{
+  const scope=['database.read:library.books']
+  const range={column:'payload',json:'created_at',timestamp:true,op:'overlaps',duration:{column:'payload',json:'time'},
+    anchor:'end',start:'2026-01-01T00:00:00Z',end:'2026-02-01T00:00:00Z'}
+  const cursor={column:'revision',op:'beforeInteger',value:'123'}
+  const input={from:'library.books',select:{revision:{column:'revision'}},where:[range,cursor],limit:1000}
+  const [q]=compileReads([input],scope)
+  assert.deepEqual(q!.params,['created_at','time','time',range.end,'created_at',range.start,'123'])
+  assert.match(q!.sql,/interval '1 millisecond'/)
+  assert.equal(q!.sql.includes(range.end),false)
+  for(const bad of [{...cursor,value:'1;drop'},{...range,duration:{column:'1;drop'}},{...range,start:range.end}])
+    assert.throws(()=>compileReads([{...input,where:[bad]}],scope),{code:'INVALID_INPUT'})
+  assert.throws(()=>compileReads([input],[]),{code:'FORBIDDEN'})
+})

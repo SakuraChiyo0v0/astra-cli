@@ -24,6 +24,9 @@ const field = z.object({column: ident, json: ident.optional(), timestamp: z.bool
 const value = z.string().max(1024)
 const condition = z.discriminatedUnion('op', [
   field.extend({op: z.literal('nonempty')}),
+  field.extend({op: z.literal('beforeInteger'), value: z.string().regex(/^[0-9]{1,19}$/)}),
+  field.extend({op: z.literal('overlaps'), start: z.string().datetime({offset:true}),
+    end: z.string().datetime({offset:true}), duration: field, anchor: z.enum(['start','end'])}),
   field.extend({op: z.enum(['eq', 'ieq', 'suffix']), value}),
   field.extend({op: z.literal('in'), value: z.array(value).min(1).max(32)}),
 ])
@@ -71,6 +74,20 @@ export function compileReads(input: unknown, permissions: readonly string[]) {
     let sql = 'select ' + (q.distinct ? 'distinct ' : '') + fields.join(', ') + ' from only ' + table(q.from)
     if (q.join) sql += ' join only ' + table(q.join.table) + ' using (' + q.join.using.map(quote).join(', ') + ')'
     const where = q.where?.map(f => {
+      if (f.op === 'beforeInteger') return expression(f) + ' < ' + bind(f.value) + '::bigint'
+      if (f.op === 'overlaps') {
+        if (!(Date.parse(f.start) < Date.parse(f.end))) throw invalidInput('无效时间范围')
+        const stamp = () => '(' + expression(f) + ')::timestamptz'
+        const duration = () => {
+          const raw = () => '(' + expression(f.duration) + ')::text'
+          return "(case when " + raw() + " ~ '^[0-9]{1,12}$' then " + raw() +
+            "::bigint else 0 end * interval '1 millisecond')"
+        }
+        const first = stamp() + (f.anchor === 'end' ? ' - ' + duration() : '')
+        const until = bind(f.end)
+        const last = stamp() + (f.anchor === 'start' ? ' + ' + duration() : '')
+        return '(' + first + ' < ' + until + '::timestamptz and ' + last + ' >= ' + bind(f.start) + '::timestamptz)'
+      }
       const expr = '(' + expression(f) + ')::text'
       switch (f.op) {
         case 'nonempty': return expr + " <> ''"

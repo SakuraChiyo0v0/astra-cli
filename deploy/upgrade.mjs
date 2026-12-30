@@ -27,9 +27,14 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 
-const version = '2.4.0',
+const version = '2.5.0',
   prior = '0.93.0'
 // 已签发的 2.x 主程序。原始迁移收据保留，回退只切入口。
+const host240 = {
+  version: '2.4.0',
+  stub: 'f1f894edfc514f3f11549c2c17a4149a76fd55b4d02b0d6ca05c48f9c69889cc',
+  tree: 'b4bb4fb4396be78b5afa53ae9600a027ffa7673717c7806d89bb27e438bbe72c',
+}
 const host231 = {
   version: '2.3.1',
   stub: 'f9b9621a03d5d7541f5bfbc8f2f187cc4cf5e30e8b0cf0dd395a411ac7161f51',
@@ -479,7 +484,7 @@ function upgrade(args, trial) {
     active = before === doc.stubSha256
   const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
   // 原始收据可能仍为 2.0.0。入口与已保存的回退副本决定直接来源版本。
-  const priorHosts = [host231, host230, host221, host220, host210, host200]
+  const priorHosts = [host240, host231, host230, host221, host220, host210, host200]
   const installed = priorHosts.find(h => h.version === record?.version)
   const fromV2 = Boolean(installed)
   const previousHost = priorHosts.find(h =>
@@ -487,7 +492,7 @@ function upgrade(args, trial) {
   if (fromV2) check(previousHost && previousHost.version >= installed.version, 'UPGRADE_INELIGIBLE')
   const updated = Boolean(opts['updated-plugins'])
   const musicSchedule = Boolean(opts['retain-music-schedule'])
-  if (musicSchedule) check(updated && [host220, host221, host230, host231].includes(previousHost), 'UPGRADE_INELIGIBLE')
+  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240].includes(previousHost), 'UPGRADE_INELIGIBLE')
   const binding = join(plugins, 'upgrade-' + version + '-plugins.json')
   if (updated) check(fromV2 && record.preset === 'full' && !rebind, 'UPGRADE_INELIGIBLE')
   if (!updated && !rebind) check(!stat(binding), 'UPGRADE_BLOCKED')
@@ -592,7 +597,7 @@ function upgrade(args, trial) {
   if (!rebind) {
     const done = state.completedJobs
     check(state.incompatibleJobs === 0 || (
-      updated && ready && [host230, host231].includes(previousHost) &&
+      updated && ready && [host230, host231, host240].includes(previousHost) &&
       done?.coreRelease === previousHost.version && done.count === state.incompatibleJobs && digest(done.digest)
     ), 'UPGRADE_BLOCKED')
     if (musicSchedule) {

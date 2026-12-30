@@ -31,9 +31,9 @@ function prepare(offline?: string) {
     home = join(root, '状态')
   const signature = join(root, 'release-signature.json')
   const upgrade = join(pack, 'upgrade.mjs')
-  const base = join(pack, 'releases', '2.4.0')
+  const base = join(pack, 'releases', '2.5.0')
   mkdirSync(pack)
-  cpSync(resolve('dist/releases/2.4.0'), base, { recursive: true })
+  cpSync(resolve('dist/releases/2.5.0'), base, { recursive: true })
   cpSync(resolve('dist/astra.mjs'), join(pack, 'astra.mjs'))
   const script = readFileSync('deploy/upgrade.mjs', 'utf8')
   assert.ok(script.includes(PREVIEW_ROOT.spki))
@@ -46,11 +46,11 @@ function prepare(offline?: string) {
   const payload = Buffer.from(
     JSON.stringify({
       repository: 'SakuraChiyo0v0/astra-cli',
-      version: '2.4.0',
+      version: '2.5.0',
       assets: {
         'upgrade.mjs': sum(upgrade),
-        'astra-cli-v2.4.0.tar.gz': hash('summary'),
-        'astra-cli-v2.4.0-full.tar.gz': hash('full'),
+        'astra-cli-v2.5.0.tar.gz': hash('summary'),
+        'astra-cli-v2.5.0-full.tar.gz': hash('full'),
         SHA256SUMS: hash('sha'),
       },
       coreTree: hash(names.map((n) => sum(join(base, n)) + '  ' + n + '\n').join('')),
@@ -99,7 +99,7 @@ test('独立升级器校验签名和目标，拒绝陈旧计划，新实例显�
   run(['--accept-plan', hash('stale')], 'UPGRADE_STALE')
   assert.ok(!existsSync(home) && !existsSync(target))
   const result = run(['--accept-plan', plan.planDigest])
-  assert.equal(result.active, '2.4.0')
+  assert.equal(result.active, '2.5.0')
   assert.equal(sum(join(target, 'astra.mjs')), sum(join(pack, 'astra.mjs')))
   const token = sum(join(home, 'token'))
   run(['--dry-run', '--rollback'], 'UPGRADE_INELIGIBLE')
@@ -134,7 +134,7 @@ test('安装目录拒绝链接和重叠路径', (t) => {
 
 // 真实 2.0.0 升级器只认正式签名。新宿主仍用本测试的隔离密钥，绝不改写发行目录。
 if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
-  test('共享只读实例从 0.93.0 经 2.0.0 升到 2.4.0，保留插件收据并可回退', t => {
+  test('共享只读实例从 0.93.0 经 2.0.0 升到 2.5.0，保留插件收据并可回退', t => {
     const previous = resolve(process.env.ASTRA_TEST_PREVIOUS_HOST!)
     const sig = resolve('release/v2.0.0-signature.json')
     const { root, target, home, run, base, pack } = prepare(join(previous, 'plugins'))
@@ -162,8 +162,8 @@ if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
     const saved = readFileSync(stub)
     const opt = [...switches, '--prepare-only']
     run([...opt, '--dry-run'], 'UPGRADE_INELIGIBLE')
-    cpSync(base, join(target, 'releases', '2.4.0'), { recursive: true })
-    for (const [action, expected] of [['', '2.4.0'], ['--rollback', '2.0.0'], ['--resume', '2.4.0']] as const) {
+    cpSync(base, join(target, 'releases', '2.5.0'), { recursive: true })
+    for (const [action, expected] of [['', '2.5.0'], ['--rollback', '2.0.0'], ['--resume', '2.5.0']] as const) {
       const flags = action ? [...opt, action] : opt
       const plan = run([...flags, '--dry-run'])
       assert.equal(plan.prior, '2.0.0')
@@ -245,6 +245,7 @@ if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
 
 for (const [hostDir, oldVersion, digest] of [
   [process.env.ASTRA_TEST_HOST230, '2.3.0', '302f82525076b414ed9988988655d6427b2646fe6a85f8549d063b0e52c3cc5a'],
+  [process.env.ASTRA_TEST_HOST240, '2.4.0', '9fce090959f67aeee02190ea44f4dcf53873ccfd1992c0410c2f3e6484c62d8c'],
   [process.env.ASTRA_TEST_HOST231, '2.3.1', '6c46ffba57a8b88f45a91b0b1bdba00c39e49fc917312e9d47a530da32cefd52'],
 ] as const) {
   if (!hostDir) continue
@@ -272,7 +273,7 @@ for (const [hostDir, oldVersion, digest] of [
     }
     const baseline=()=>['plugins/registry.sqlite','plugins/upgrade-v2.json','token'].map(p=>sum(join(home,p)))
     const original=baseline()
-    const bound = oldVersion === '2.3.1'
+    const bound = oldVersion === '2.3.1' || oldVersion === '2.4.0'
     const job = bound ? invoke(resolve('tests/fixtures/upgrade-job.ts'), oldVersion) : undefined
     const jobs = () => new DatabaseSync(join(home, 'astra.db'))
     const jobStamp = () => {
@@ -320,7 +321,7 @@ for (const [hostDir, oldVersion, digest] of [
       mutate("update jobs set status='done' where id=?")
       assert.equal(jobStamp(), saved)
     }
-    for(const [flag,expected] of [['','2.4.0'],['--rollback',oldVersion],['--resume','2.4.0']] as const){
+    for(const [flag,expected] of [['','2.5.0'],['--rollback',oldVersion],['--resume','2.5.0']] as const){
       const args=flag?['--updated-plugins',flag]:['--updated-plugins']
       if (bound && flag) {
         mutate("update jobs set title='changed' where id=?")

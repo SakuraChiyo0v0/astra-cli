@@ -1,7 +1,7 @@
 /** Astra 插件 SDK v1。运行时只使用宿主传入的服务，无宿主私有依赖。 */
 import type { ParseArgsConfig } from 'node:util'
 
-export const SDK_VERSION = '1.4.0'
+export const SDK_VERSION = '1.5.0'
 export const API_VERSION = 1
 type ExitCode = 1 | 2 | 3 | 4 | 5 | 130
 export type OptionSpec = NonNullable<ParseArgsConfig['options']>[string] & { description: string; valueName?: string }
@@ -36,6 +36,8 @@ export type DatabaseQuery = {
   select: Record<string, DatabaseField>
   where?: (DatabaseField & (
     | { op: 'nonempty' }
+    | { op: 'beforeInteger'; value: string }
+    | { op: 'overlaps'; start: string; end: string; duration: DatabaseField; anchor: 'start' | 'end' }
     | { op: 'eq' | 'ieq' | 'suffix'; value: string }
     | { op: 'in'; value: string[] }
   ))[]
