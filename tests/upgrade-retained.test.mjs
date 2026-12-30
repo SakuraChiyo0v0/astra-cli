@@ -55,3 +55,29 @@ test('签名证明覆盖完整当前清单，不再按附加插件名称或个�
     assert.throws(()=>verifyRetainedPackages(doctor,{...mode,updated:false},expected),{code:'UPGRADE_BLOCKED'})
   }
 })
+
+test('只接受基线中单条未绑定调度的删除，保留其他定义和绑定',async()=>{
+  const {verifyRemoval}=await import('../deploy/upgrade.mjs')
+  const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex')
+  const a=['a','one',10,1,'owner','t'], b=['b','two',10,1,'owner','t']
+  const proof={schedules:[a,b],bindings:[],removed:'a'}
+  const before=hash([[a,b],[]]), after=hash([[b],[]])
+  assert.equal(verifyRemoval(proof,before,after),'a')
+  for(const wrong of [before,hash([[],[]]),hash([[a],[]]),hash([[b],[['b','t','owner']]])])
+    assert.throws(()=>verifyRemoval(proof,before,wrong))
+  const bindings=[['a','t','owner']]
+  assert.throws(()=>verifyRemoval({...proof,bindings},hash([[a,b],bindings]),hash([[b],bindings])))
+  assert.throws(()=>verifyRemoval({...proof,schedules:[b,a]},before,after))
+})
+
+test('跨版本任务要求精确匹配旧收据、原版本与本次重新计算的任务证明',async()=>{
+  const {verifyPriorJobs}=await import('../deploy/upgrade.mjs')
+  const done={coreRelease:'2.3.1',count:2,digest:'a'.repeat(64)}
+  const receipt={version:'2.0.0'}
+  const seal={receipt:createHash('sha256').update(JSON.stringify(receipt)).digest('hex'),setupDigest:'setup',prior:'2.3.1',completedJobs:done}
+  const check=(s,d=done)=>verifyPriorJobs(s,d,receipt,'setup','2.3.1')
+  check(seal)
+  for(const change of [{prior:'2.3.0'},{setupDigest:'bad'},{receipt:'bad'},{completedJobs:null}])
+    assert.throws(()=>check({...seal,...change}))
+  assert.throws(()=>check(seal,{...done,digest:'b'.repeat(64)}))
+})

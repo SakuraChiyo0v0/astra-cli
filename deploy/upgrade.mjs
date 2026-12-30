@@ -301,6 +301,27 @@ function cli(exe, home, ...args) {
   return doc.data
 }
 const noActivity = { active: 0, incompatibleJobs: 0, scheduleDigest: fingerprint([[], []]), enabled: 0, total: 0 }
+// 只接受从原始收据删除一个未绑定调度。证明文件仅在本机读取，不回显命令或身份。
+export function verifyRemoval(proof, baseline, current) {
+  const { schedules, bindings, removed } = proof
+  check(Array.isArray(schedules) && Array.isArray(bindings) &&
+    typeof removed === 'string' && removed.length > 0 &&
+    schedules.every(r => Array.isArray(r) && r.length === 6) &&
+    bindings.every(r => Array.isArray(r) && r.length === 3 && r[0] !== removed) &&
+    fingerprint([schedules, bindings]) === baseline, 'UPGRADE_BLOCKED')
+  const kept = schedules.filter(r => r[0] !== removed)
+  check(kept.length + 1 === schedules.length &&
+    fingerprint([kept, bindings]) === current, 'UPGRADE_BLOCKED')
+  return removed
+}
+
+// 跨版本保留历史必须逐字匹配上一轮冻结的任务证明，且当前宿主已重新核对所有子项。
+export function verifyPriorJobs(seal, done, receipt, setup, sourceVersion) {
+  check(seal.prior === sourceVersion && done.coreRelease === sourceVersion &&
+    seal.receipt === fingerprint(receipt) && seal.setupDigest === setup &&
+    isDeepStrictEqual(seal.completedJobs, done), 'UPGRADE_BLOCKED')
+}
+
 function inspectMigration(exe, home) {
   const report = cli(exe, home, 'plugin', 'doctor', '--migration')
   check(report.migration?.active === 0, 'UPGRADE_BUSY')
@@ -318,7 +339,7 @@ function verifyNodeTransfer(report) {
 function parseOptions(argv) {
   let values
   try {
-    const strings = ['signature', 'home', 'target', 'preset', 'service-read', 'accept-plan']
+    const strings = ['removed-schedule-proof', 'signature', 'home', 'target', 'preset', 'service-read', 'accept-plan']
     const switches = ['dry-run', 'rollback', 'resume', 'prepare-only', 'shared-home', 'rebind-node', 'updated-plugins', 'retain-music-schedule']
     const options = Object.fromEntries([
       ...strings.map((k) => [k, { type: 'string' }]),
@@ -594,17 +615,31 @@ function upgrade(args, trial) {
   const checkup = legacy || stat(token) ? inspectMigration(probe, home) : undefined
   const state = checkup?.migration ?? noActivity
   const ready = Boolean(record && hasRegistry && checkup?.generation > 0)
+  const removal = opts['removed-schedule-proof']
+  if (removal) check(updated && isAbsolute(removal) && !rebind, 'INVALID_INPUT')
+  let removedSchedule
   if (!rebind) {
     const done = state.completedJobs
     check(state.incompatibleJobs === 0 || (
       updated && ready && [host230, host231, host240].includes(previousHost) &&
-      done?.coreRelease === previousHost.version && done.count === state.incompatibleJobs && digest(done.digest)
+      done && done.count === state.incompatibleJobs && digest(done.digest)
     ), 'UPGRADE_BLOCKED')
+    if (state.incompatibleJobs && done.coreRelease !== previousHost.version) {
+      const origin = priorHosts.find(h => h.version === done.coreRelease)
+      check(origin && priorHosts.indexOf(origin) > priorHosts.indexOf(previousHost), 'UPGRADE_BLOCKED')
+      const seal = JSON.parse(bytes(join(plugins, 'upgrade-' + previousHost.version + '-plugins.json'), 4096))
+      verifyPriorJobs(seal, done, record,
+        fingerprint({ ...settings, version: previousHost.version, coreTree: previousHost.tree }), origin.version)
+      check(hash(bytes(join(plugins, 'entry-' + origin.version + '.mjs'), 4096)) === origin.stub)
+      tree(release(target, origin.version), origin.tree)
+    }
+    const current = musicSchedule ? state.baselineWithoutMusic : state.scheduleDigest
+    if (removal) removedSchedule = verifyRemoval(JSON.parse(bytes(removal, 1024 * 1024)), record.scheduleDigest, current)
+    else if (record) check(current === record.scheduleDigest, 'UPGRADE_BLOCKED')
     if (musicSchedule) {
-      // 仅允许新增这一项。其余定义和绑定仍须与首次安装收据完全一致。
-      check(digest(state.baselineWithoutMusic) && state.baselineWithoutMusic === record.scheduleDigest &&
+      check(digest(state.baselineWithoutMusic) &&
         checkup.items.some(i => i.id === 'bili-music-sync' && i.active && i.signedAtSequence >= 6), 'UPGRADE_BLOCKED')
-    } else if (record) check(state.scheduleDigest === record.scheduleDigest, 'UPGRADE_BLOCKED')
+    }
   }
   const checkMode = { legacy, preset, sequence: doc.plugins.sequence, initialIndex: doc.plugins.indexSha256, updated, fromV2, prior: fallback.version }
   // 额外记录迁移时的插件代和安装历史，原始收据仍用于核对首装清单。
@@ -666,6 +701,7 @@ function upgrade(args, trial) {
     setupDigest,
     updated,
     musicSchedule,
+    removedSchedule,
     upgradeScript: doc.assets['upgrade.mjs'],
     action,
     readOnly,
@@ -687,6 +723,7 @@ function upgrade(args, trial) {
     serviceRead: policy,
     sharedHome: Boolean(shared),
     prepareOnly: readOnly,
+    ...(removedSchedule ? {removedSchedule} : {}),
     ...(updated ? { pluginGeneration: checkup.generation, pluginIndex: checkup.updates.latestIndex } : {}),
     ...(updated && state.completedJobs ? { completedJobs: state.completedJobs.count } : {}),
     ...(musicSchedule ? { musicSchedule: { intervalMin: state.musicInterval, enabled: state.musicEnabled } } : {}),
@@ -771,6 +808,7 @@ function upgrade(args, trial) {
       preset,
       sharedHome: Boolean(shared),
       prepareOnly: readOnly,
+      ...(removedSchedule ? {removedSchedule} : {}),
       active: prepare ? (old || previous ? fallback.version : version) : rollback ? fallback.version : version,
       ...(prepare && !rebind ? { activateSha256: rollback ? fallback.stub : doc.stubSha256 } : {}),
       packages: locked.length,
