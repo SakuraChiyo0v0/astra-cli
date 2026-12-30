@@ -8,7 +8,7 @@ import { snapshot } from '../../src/core/plugins/state.ts'
 import { closeState, run } from '../../src/core/state.ts'
 
 const version = process.argv[2]
-assert.ok(process.env.ASTRA_HOME && version && ['2.3.0', '2.3.1', '2.4.0', '2.6.0', '2.6.1', '2.6.2'].includes(version))
+assert.ok(process.env.ASTRA_HOME && version && ['2.3.0', '2.3.1', '2.4.0', '2.6.0', '2.6.1', '2.6.2', '2.7.0'].includes(version))
 const local = readToken()
 assert.ok(local && local.source === 'file')
 const db = await openAuth()

@@ -70,6 +70,22 @@ test('只接受基线中单条未绑定调度的删除，保留其他定义和�
   assert.throws(()=>verifyRemoval({...proof,schedules:[b,a]},before,after))
 })
 
+test('调度删除证明只允许逐名保留已停用项，不接受重新启用、增删或更改定义',async()=>{
+  const { verifyRemoval } = await import('../deploy/upgrade.mjs')
+  const hash = rows => createHash('sha256').update(JSON.stringify([rows, []])).digest('hex')
+  const schedules = ['a','b','c','d'].map(name => [name, 'version', 15, Number(name !== 'd'), 'owner', 't'])
+  const proof = { schedules, bindings: [], removed: 'a', disabled: ['b', 'c'] }
+  const kept = schedules.slice(1).map(row => row.with(3, 0))
+  const before = hash(schedules), after = hash(kept)
+  assert.equal(verifyRemoval(proof, before, after), 'a')
+  assert.equal(hash(schedules), before)
+  for (const disabled of [undefined, null, 'b', [], ['b'], ['b','c','c'], ['b','c','a'], ['b','c','d'], ['b','c','unknown'], ['b','c',null]])
+    assert.throws(() => verifyRemoval({ ...proof, disabled }, before, after), {code:'UPGRADE_BLOCKED'})
+  for (const [index, value] of [[0,'x'],[1,'help'],[2,30],[3,1],[4,'other'],[5,'new']])
+    assert.throws(() => verifyRemoval(proof, before, hash(kept.with(0, kept[0].with(index, value)))), {code:'UPGRADE_BLOCKED'})
+  assert.throws(() => verifyRemoval(proof, before, hash(kept.with(2, kept[2].with(3, 1)))), {code:'UPGRADE_BLOCKED'})
+})
+
 test('跨版本任务要求精确匹配旧收据、原版本与本次重新计算的任务证明',async()=>{
   const {verifyPriorJobs}=await import('../deploy/upgrade.mjs')
   const done={coreRelease:'2.3.1',count:2,digest:'a'.repeat(64)}
