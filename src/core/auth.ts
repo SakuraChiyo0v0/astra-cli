@@ -450,7 +450,7 @@ export function auditGrants(
 } {
   const visible = commands.filter((c) => !c.hidden).map((c) => scopeOf(c.name))
   const uncovered = visible.filter((scope) => !grants.some((g) => matchScope(g.pattern, scope)))
-  const special = new Set(['*', 'assets.read-owner', 'mcp.cli', 'mcp.trusted', 'mcp.identity-admin', 'bot.read'])
+  const special = new Set(['*', 'assets.read-owner', 'mcp.owner', 'mcp.cli', 'mcp.trusted', 'mcp.identity-admin', 'bot.read'])
   const unknownGrants = grants.filter(g => {
     const intent = /^mcp\.intent\.(?:public|personal|execute)\.(.+)$/.exec(g.pattern)
     if (intent) return !visible.includes(intent[1]!)

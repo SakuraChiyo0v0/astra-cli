@@ -596,7 +596,7 @@ export async function main(): Promise<number> {
     const parsed = parseCommandArgs(routed.command, restoreCommandFlags(argv, routed.command, routed.rest))
     // 身份 + 判权。**没有令牌不等于 owner**：身份只能来自令牌，缺就拒绝。
     const bootstrap = new Set(['auth.owner-token', 'help', 'version'])
-    const bearer = readToken()
+    let bearer = readToken()
     if (!bearer && !bootstrap.has(scopeOf(routed.command.name))) {
       throw new AstraError('AUTH_REQUIRED', '缺少令牌：无法确认身份', {
         exitCode: 3,
@@ -606,12 +606,36 @@ export async function main(): Promise<number> {
     if (bearer) {
       const auth = await openAuth()
       try {
-        const hit = await resolveToken(auth, bearer.token)
+        let hit = await resolveToken(auth, bearer.token)
         if (!hit) {
           throw new AstraError('AUTH_INVALID_TOKEN', '令牌无效（已吊销 / 过期 / 主体停用）', {
             exitCode: 3,
             hint: '换一个有效令牌；本机可用 `astra auth owner-token --rotate` 重发 owner 令牌',
           })
+        }
+        // 服务端只交付设备凭据。子进程重新核验路由、设备、令牌、名单和实时授权后，
+        // 才能使用本实例的文件 owner。后台任务与本机 CLI 因而使用同一份真实绑定。
+        const expected = process.env.ASTRA_EXPECT_COMMAND
+        delete process.env.ASTRA_EXPECT_COMMAND
+        delete process.env.ASTRA_TOKEN
+        const via = expected ? checkHandoff(expected, routed.command, { id: hit.principal.id, tokenId: hit.tokenId }) : undefined
+        let mcpCaller: string | undefined
+        if (via === 'mcp.owner') {
+          const { admittedService } = await import('./core/mcp-pairing.ts')
+          const { ownerMode, permitted, validateArgs } = await import('./core/mcp-policy.ts')
+          const grants = await allowedPatterns(auth, hit.principal)
+          if (bearer.source !== 'env' || !ownerMode(grants) ||
+              !(await admittedService(auth, process.env.ASTRA_MCP_PRINCIPAL ?? '', hit.principal, hit.tokenId)) ||
+              !permitted([routed.command], grants).length ||
+              !validateArgs(routed.command, routed.rest, true, false, true))
+            throw new AstraError('FORBIDDEN', 'MCP 所有者委托已失效', { exitCode: 3 })
+          mcpCaller = hit.principal.name
+          const local = readToken()
+          const owner = local?.source === 'file' ? await resolveToken(auth, local.token) : null
+          if (!local || owner?.principal.kind !== 'owner')
+            throw new AstraError('FORBIDDEN', '此实例缺少有效的本机所有者凭据', { exitCode: 3 })
+          bearer = local
+          hit = owner
         }
         const principal = hit.principal
         setIdentity({
@@ -620,6 +644,7 @@ export async function main(): Promise<number> {
           name: principal.name,
           source: bearer.source,
           tokenId: hit.tokenId,
+          ...(mcpCaller ? { mcpCaller } : {}),
           ...((principal.kind === 'service' || principal.kind === 'bot') && (routed.command.name === 'help' || routed.command.provider?.summaryOnly)
             ? { pluginScopes: await allowedPatterns(auth, principal) }
             : {}),
@@ -638,26 +663,23 @@ export async function main(): Promise<number> {
             ['lib stats', 'lib find', 'lib where'].includes(routed.command.name) &&
             (await allowedPatterns(auth, principal)).includes('assets.read-owner'),
         })
-        // 令牌只留在内存里：从环境删掉，子进程不会通过 /proc 继承到。
         setToken(bearer.token)
-        delete process.env.ASTRA_TOKEN
         const scope = scopeOf(routed.command.name)
         let viaTrustedMcp = false
         let delegated = false
-        if (process.env.ASTRA_EXPECT_COMMAND) {
-          const via = checkHandoff(process.env.ASTRA_EXPECT_COMMAND, routed.command, currentIdentity())
-          delete process.env.ASTRA_EXPECT_COMMAND
+        if (via && via !== 'mcp.owner') {
           if (via === 'schedule') {
             const { acceptSchedule } = await import('./core/schedule.ts')
             completeSchedule = await acceptSchedule(process.env.ASTRA_SCHEDULE_RUN)
             delete process.env.ASTRA_SCHEDULE_RUN
           } else {
-            const { permitted, cliMode, validateArgs, trustedPlugin } = await import('./core/mcp-policy.ts')
+            const { permitted, cliMode, ownerMode, validateArgs, trustedPlugin } = await import('./core/mcp-policy.ts')
             const grants = await allowedPatterns(auth, principal)
             const trusted = trustedMode(grants)
             const full = cliMode(grants)
             if (
               principal.kind !== 'service' ||
+              ownerMode(grants) ||
               via !== (trusted ? 'mcp.trusted' : full ? 'mcp.cli' : 'mcp') ||
               !permitted([routed.command], grants).length ||
               !validateArgs(routed.command, routed.rest, full, trusted)

@@ -2,10 +2,15 @@ import { matchesIntent, writeOptions } from './plugins/readonly.ts'
 import { describeCommand, type Command } from './command.ts'
 import { scopeOf, matchScope, identityAdmin, delegatedIdentityAdmin, trustedMode } from './auth.ts'
 
+// 所有者委托只在 MCP 内生效。通配符及 trusted 都不能代替这一项。
+export function ownerMode(grants: string[]) {
+  return grants.includes('mcp.owner')
+}
+
 // Restricted clients keep the original list even if their role has wildcard grants.
 // CLI mode requires a literal opt-in *and* the CLI scope for each command.
 export function cliMode(grants: string[]) {
-  return grants.includes('mcp.cli')
+  return grants.includes('mcp.cli') || ownerMode(grants)
 }
 
 export const catalog = new Set(
@@ -57,6 +62,8 @@ export function trustedPlugin(c: Command, trusted: boolean) {
 }
 
 export function permitted(pool: Command[], grants: string[]) {
+  // 使用当次加载的完整命令目录，新增命令无需同步角色。服务自身和内部 worker 不是调用目标。
+  if (ownerMode(grants)) return pool.filter(c => !c.hidden && c.name !== 'mcp serve')
   const full = cliMode(grants)
   const trusted = trustedMode(grants)
   return pool.filter((c) => {
@@ -77,10 +84,11 @@ export function permitted(pool: Command[], grants: string[]) {
     return (full || catalog.has(scope)) && grants.some((g) => matchScope(g, scope))
   })
 }
-export function discover(pool: Command[], query = '', offset = 0, full = false, trusted = false) {
+export function discover(pool: Command[], query = '', offset = 0, full = false, trusted = false, owner = false) {
   const q = query.trim().toLowerCase()
   if (!q) return { domains: [...new Set(pool.map((c) => c.name.split(' ')[0]))], count: pool.length }
   const exact = pool.find((c) => c.name === q)
+  if (exact && owner) return describeCommand(exact)
   if (exact?.provider?.summaryOnly) return describeCommand({...exact,options:{},notes:undefined,usage:'astra '+exact.name})
   if (exact && (full || exact.provider?.assistant) && exact.provider && !trustedPlugin(exact, trusted)) return describeCommand({
     ...exact, options:Object.fromEntries(Object.entries(exact.options??{}).filter(([key])=>!writeOptions.has(key))),
@@ -104,13 +112,15 @@ export function discover(pool: Command[], query = '', offset = 0, full = false, 
     next: found.length > offset + 10 ? offset + 10 : undefined,
   }
 }
-export function validateArgs(c: Command, args: string[], full = false, trusted = false) {
+export function validateArgs(c: Command, args: string[], full = false, trusted = false, owner = false) {
+  if (full && args.some(a => a.includes('\0') || a === '--help' || a === '-h')) return false
+  if (owner) return full && !c.hidden && c.name !== 'mcp serve'
   if (c.provider?.summaryOnly) return args.length === 0
   if(c.provider && !trustedPlugin(c, full && trusted) && args.some(a=>a.startsWith('--') && writeOptions.has(a.slice(2).split('=')[0]!))) return false
   if (c.name.startsWith('github ') && args.some(a => a.split('=')[0] === '--notify')) return false
   // In CLI mode parseCommandArgs is authoritative. Never let a global flag
   // cause the CLI to dispatch a different command than the checked route.
-  if (full) return args.every(a => !a.includes('\0') && a !== '--help' && a !== '-h')
+  if (full) return true
   if (c.name === 'job' && args.some((a) => a === 'cancel' || a === 'resume')) return false
   for (const a of args) {
     if (/[\0\r\n]/.test(a)) return false

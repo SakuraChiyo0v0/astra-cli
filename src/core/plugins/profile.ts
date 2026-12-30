@@ -56,6 +56,7 @@ function usageOf(command: Command) {
   if (publicReads.has(command.name) || botQuery(command.name, ['bot.read'])) return 'public'
 }
 const conflict = (msg: string) => new AstraError('PLUGIN_CONFLICT', msg, { exitCode: 2 })
+const ownerNotice = '此服务的有效令牌可经 MCP 以本机所有者身份执行全部业务和管理命令，包括删除、写库、插件和身份管理，后续新增的命令也会开放。'
 const readable = (scopes: string[]) => scopes.filter((s) => !s.startsWith(intentPrefix))
 
 function select(
@@ -67,10 +68,11 @@ function select(
   status: string,
 ) {
   if (!mode || mode === 'off') return []
+  if (mode === 'owner') return ['mcp.owner']
   const execute = mode === 'execute'
   if (execute && (!only.length || hasOtherRoles))
     throw invalidInput('执行助手需独立服务账号，且必须用 --only 明确指定可执行命令')
-  if (manual.includes('mcp.trusted') || manual.includes('mcp.identity-admin'))
+  if (manual.includes('mcp.owner') || manual.includes('mcp.trusted') || manual.includes('mcp.identity-admin'))
     throw conflict('已有高权限角色，请使用独立的只读服务账号')
   const selected = pool.filter((c) => {
     if (!c.provider || c.hidden || c.localOnly || (only.length && !only.includes(scopeOf(c.name)))) return false
@@ -122,13 +124,13 @@ export async function profile(
   if (
     !name ||
     !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(name) ||
-    !['', 'off', 'public', 'personal', 'execute'].includes(mode) ||
-    (only.length && mode === 'off') ||
+    !['', 'off', 'owner', 'public', 'personal', 'execute'].includes(mode) ||
+    (ctx.values.only !== undefined && (mode === 'off' || mode === 'owner')) ||
     only.some((s) => !/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/.test(s)) ||
     (accept !== undefined && (!mode || ctx.values['dry-run']))
   )
     throw invalidInput(
-      '用法 ' + (pair ? 'mcp pair' : 'plugin access') + ' <服务名> [public|personal|execute|off] [--only 命令范围]',
+      '用法 ' + (pair ? 'mcp pair' : 'plugin access') + ' <服务名> [owner|public|personal|execute|off] [--only 命令范围]。owner 和 off 不接受 --only',
     )
   const role = 'astra-p-' + hash(name).slice(0, 20)
   const status = 'astra ' + (pair ? 'mcp pair ' : 'plugin access ') + name
@@ -237,6 +239,7 @@ export async function profile(
       service: name,
       role,
       mode: mode || 'status',
+      effectiveMode: after.mode,
       exists: !!principal,
       linked,
       ...(sharedRole ? { sharedRole: true } : {}),
@@ -256,11 +259,11 @@ export async function profile(
         : checks
           ? { checks }
           : { visible: before.visible, approvalRequired: before.excluded.approvalRequired }),
-      notice: pair
+      notice: (after.mode === 'owner' ? ownerNotice : '') + (pair
         ? mode === 'off'
           ? '撤回设备令牌和用途角色，保留手工角色。'
           : '令牌仅写入本机实例目录。服务端名单需含 @paired 或该设备名，旧名单不会自动修改。'
-        : '范围仅代表本实例的命令目录。服务名单、令牌和其他角色独立管理。off 只撤回此用途角色。',
+        : '范围仅代表本实例的命令目录。服务名单、令牌和其他角色独立管理。off 只撤回此用途角色。'),
     }
     const planDigest = hash(
       JSON.stringify([
@@ -314,6 +317,7 @@ export async function profile(
               : []),
           ...(draft.manualRoles.length ? ['保留手工角色 ' + draft.manualRoles.join(', ')] : []),
           ...(mode === 'execute' ? ['允许指定命令的完整前台参数，包括下载和写入。'] : []),
+          ...(draft.effectiveMode === 'owner' ? [ownerNotice] : []),
         ],
         ctx.signal,
       ))

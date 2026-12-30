@@ -3934,7 +3934,8 @@
         "--days <天数>": "有效天数，0 = 不过期"
       },
       "notes": [
-        "令牌只存 sha256，丢了只能重新发；`--days 0`（默认）表示不过期。"
+        "令牌只存 sha256，丢了只能重新发；`--days 0`（默认）表示不过期。",
+        "MCP owner 调用只返回本机令牌文件路径。"
       ]
     },
     {
@@ -4584,8 +4585,8 @@
     },
     {
       "command": "mcp pair",
-      "summary": "本机首次配对助手、查询状态或撤销配对。令牌只写到本机文件",
-      "usage": "astra mcp pair <设备名> [public|personal|execute|off]",
+      "summary": "配对设备、查看状态或断开。owner 可用本机全部业务及管理命令",
+      "usage": "astra mcp pair <设备名> [owner|public|personal|execute|off]",
       "options": {
         "--dry-run": "只预览变更与计划摘要",
         "--accept-plan <value>": "确认已核对的计划摘要",
@@ -4595,8 +4596,8 @@
     },
     {
       "command": "plugin access",
-      "summary": "查看服务可见范围，按用途预览或确认独立角色",
-      "usage": "astra plugin access <服务名> [public|personal|execute|off]",
+      "summary": "查看或调整设备权限。owner 可用本机全部业务及管理命令",
+      "usage": "astra plugin access <服务名> [owner|public|personal|execute|off]",
       "options": {
         "--dry-run": "只预览变更与计划摘要",
         "--accept-plan <value>": "确认已核对的计划摘要",

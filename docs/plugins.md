@@ -4,7 +4,7 @@ Astra 2.0 默认从[独立插件仓](https://github.com/SakuraChiyo0v0/astra-plu
 
 ## 个人使用
 
-以下新增命令以 2.4.0 为准。例子用 `astra` 代表安装目录中的 `node astra.mjs`。先确认 `ASTRA_HOME` 指向自己的实例，并使用本机文件 owner。
+2.6.0 起可为个人设备[一次开启 MCP 所有者权限](MCP.md#个人设备全开)。此后新启用的插件自动可用。例子用 `astra` 代表安装目录中的 `node astra.mjs`。先确认 `ASTRA_HOME` 指向自己的实例，并使用本机文件 owner。
 
 ```sh
 astra plugin trust
@@ -21,7 +21,7 @@ astra plugin info steam
 
 ## 选择功能
 
-下表是 2.4.0 宿主搭配完整离线包 stable-3 的公开命令数。在线签名索引可能包含更多包。
+下表是 2.6.0 宿主搭配完整离线包 stable-3 的公开命令数。在线签名索引可能包含更多包。
 
 | 空白实例 | 公开命令 | 用途 |
 |---|---:|---|
@@ -55,7 +55,7 @@ $plan.data | ConvertTo-Json -Depth 10
 
 ## 十五个本机管理入口
 
-所有管理入口只接受本机文件来源的 owner。即使获得远端通配授权，也不能经 MCP 发现或执行这些管理动作。业务包默认本地运行，单独批准的只读查询还需服务主体逐条授权。可信服务的前台业务授权独立于只读共享，详见 [MCP 分级授权](MCP.md#选择权限)。
+管理入口接受本机文件 owner，也可通过明确授权的 MCP owner 使用。其他模式即使获得通配授权，也不能经 MCP 执行这些管理动作。业务包默认本地运行，单独批准的只读查询还需服务主体逐条授权。可信服务的前台业务授权独立于只读共享，详见 [MCP 分级授权](MCP.md#选择权限)。
 
 | `plugin` 子命令 | 说明 |
 |---|---|
@@ -138,9 +138,9 @@ const value = await ctx.services.call!('labels upper', ['--', text])
 
 在能提供该包的实例上，用本机文件来源的 owner 执行 `astra plugin install vrcx --dry-run`。核对 `data.source`、`data.packages` 中的版本、摘要和 `permissions`，再看 `data.needsApproval` 和新增的命令。`permissionsApprovedAfter` 表示应用计划后的状态。若不接受其中任何一项，停止即可。
 
-确认后运行 `astra plugin install vrcx --accept-plan <本次的 planDigest>`。在严格模式或非交互终端中缺少确认会返回 `PLUGIN_APPROVAL_REQUIRED`。计划改变时旧摘要失效。用 `astra plugin info vrcx` 查看 `permissionsApproved`。禁用或移除会撤销授权，重新启用、换包或回退到需要读取权限的版本时必须重新确认。表读取服务仅供本机文件 owner 使用。
+确认后运行 `astra plugin install vrcx --accept-plan <本次的 planDigest>`。在严格模式或非交互终端中缺少确认会返回 `PLUGIN_APPROVAL_REQUIRED`。计划改变时旧摘要失效。用 `astra plugin info vrcx` 查看 `permissionsApproved`。禁用或移除会撤销授权，重新启用、换包或回退到需要读取权限的版本时必须重新确认。表读取服务需要本机文件 owner 身份，包含显式授权的 MCP owner。
 
-如需给助手查询，正式签名的 vrcx 可单独批准无参数的 `vrcx session` 统计。详见[按用途授权](MCP.md#按用途授权)。其他命令、任意 SQL、选定账号或调整间隔都不开放。使用本地索引安装的开发包不能开放该摘要。
+如需只给助手共享查询，正式签名的 vrcx 可单独批准无参数的 `vrcx session` 统计。详见[按用途授权](MCP.md#按用途授权)。这种只读共享不开放其他命令、任意 SQL、选定账号或调整间隔。使用本地索引安装的开发包不能开放该摘要。
 
 ### 开发约束
 
@@ -234,7 +234,7 @@ astra mcp pair laptop personal --only fieldnote.saved
 astra mcp pair laptop --only fieldnote.saved
 ```
 
-首次配对的服务名单和令牌交付见[接入指南](MCP.md#首次配对)。宿主从包中读取声明，不需要单独登记业务名、用途或查询参数。安装新插件不会给老设备追加权限。命令换用途后需重新授权，删除声明后新模板中的命令回到本机。使用旧模板的历史包保留兼容策略。
+首次配对的服务名单和令牌交付见[接入指南](MCP.md#首次配对)。宿主从包中读取声明，不需要单独登记业务名、用途或查询参数。除 `owner` 外，安装新插件不会给老设备追加权限。命令换用途后需重新授权，删除声明后新模板中的命令回到本机。使用旧模板的历史包保留兼容策略。
 
 ## 写一个自己的本地插件
 

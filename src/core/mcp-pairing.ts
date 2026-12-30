@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
-import { createToken } from './auth.ts'
+import { createToken, type Principal } from './auth.ts'
 import type { Database } from './db/index.ts'
 import { AstraError } from './errors.ts'
 import { homePath } from './paths.ts'
@@ -27,6 +27,14 @@ export async function pairedDevice(db: Database, id: string) {
 export async function isPairedToken(db: Database, id: string, tokenId: string) {
   const pair = await pairedDevice(db, id)
   return pair?.state === 'active' && pair.tokenId === tokenId
+}
+export function acceptsService(list: string, name: string) {
+  return name.length > 0 && list.split(',').some(item => item.trim() === name)
+}
+// 精确名单接受该服务的有效令牌。@paired 仅接受本机配对签发的那一枚。
+export async function admittedService(db: Database, list: string, principal: Principal, tokenId: string) {
+  return principal.kind === 'service' && (acceptsService(list, principal.name) ||
+    (acceptsService(list, '@paired') && await isPairedToken(db, principal.id, tokenId)))
 }
 export function serviceListing(list: string | undefined, name: string, paired: boolean) {
   if (list === undefined) return 'unknown' as const
@@ -55,6 +63,9 @@ export async function issueDevice(db: Database, name: string, days: number, onRo
      on conflict (principal_id) do update set token_id=excluded.token_id`,
     [principal.id, row.id],
   )
+  return { tokenFile: deliverToken(token, onRollback), tokenId: row.id, expiresAt: row.expiresAt }
+}
+export function deliverToken(token: string, onRollback: (cleanup: () => void) => void) {
   const tokenFile = homePath('mcp-pair-' + randomUUID() + '.token')
   try {
     const fd = openSync(tokenFile, 'wx', 0o600)
@@ -70,7 +81,7 @@ export async function issueDevice(db: Database, name: string, days: number, onRo
       closeSync(fd)
     }
   } catch {
-    throw new AstraError('IO', '设备令牌无法写入本机实例目录，配对未完成')
+    throw new AstraError('IO', '令牌无法写入本机实例目录，未完成签发')
   }
-  return { tokenFile, tokenId: row.id, expiresAt: row.expiresAt }
+  return tokenFile
 }

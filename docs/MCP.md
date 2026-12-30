@@ -2,9 +2,27 @@
 
 运行 `astra mcp serve`，用 HTTPS 提供无状态 Streamable HTTP，路径为 `/mcp`。仅支持 POST。使用同一 ASTRA_HOME、网络和媒体挂载，设置 ASTRA_MCP_CERT、ASTRA_MCP_KEY（PEM 文件路径）和 ASTRA_MCP_PRINCIPAL（允许的 service 名，多个名字用英文逗号分开，逐个精确匹配）。默认监听回环地址的 9120 端口，可用 ASTRA_MCP_HOST 和 ASTRA_MCP_PORT 指定。容器只映射到可信内网，不转发到公网。CLI 升级后重启独立 MCP 服务以加载新版本，原有 worker 保持原版本。
 
+## 个人设备全开
+
+2.6.0 起，自己完全信任的设备只需一次授权。**这台设备的有效令牌等同于本机所有者权限**，包括删除数据、写库、管理插件和账号。已启用及以后新增的命令都会开放。请只为自己保管的独立设备开启。
+
+已有服务在服务端用本机文件 owner 预览。把 `laptop` 换成服务名，核对 `grants`、`added`、`removed` 和服务名单。交互式终端执行第二条并确认，脚本在第二条后加 `--accept-plan <本次 planDigest>`。
+
+```sh
+astra plugin access laptop owner --dry-run
+astra plugin access laptop owner
+astra plugin access laptop
+```
+
+新设备把前两条中的 `plugin access` 换成 `mcp pair`，按下节交付令牌。已有设备沿用原令牌，服务名单不变。两种方式都不需要 `--only`、插件只读共享、用途声明或额外开关。服务端用文件 owner 启动，每次请求都核对设备令牌和服务名单，执行前再核验一次目标命令与授权。普通 CLI 直接带设备令牌仍是服务身份。`*`、`mcp.*` 和 `mcp.trusted` 不含所有者授权。
+
+- 用 `plugin access laptop` 查看 `effectiveMode` 和 `visible`。客户端仍只有 `astra_help` 和 `astra_run`。前者留空查看总数，后者执行 `auth whoami` 查看 `identity.kind` 和 `mcp.service`。审计保留设备名。通过 MCP owner 执行 `auth token create` 时只返回本机交付路径，私密取用后妥善清除交付文件。
+- 目录排除隐藏的内部命令和启动服务自身的 `mcp serve`。命令确认、插件签名和数据库表授权、上游登录、执行节点与挂载要求继续生效。共享实例中依赖本机进程的操作仍需在绑定的执行节点运行。
+- 用 `astra plugin access laptop off` 撤回用途角色，手工角色保留。用 `astra mcp pair laptop off` 同时撤销配对令牌。变更对下一次请求生效，已开始的任务不受影响。若手工角色另有 `mcp.owner`，需单独撤回。旧服务令牌泄露时直接用 `astra auth token revoke <令牌编号>` 吊销。
+
 ## 首次配对
 
-2.4.0 在本机用一条命令创建独立服务、授予用途角色并签发限期令牌。每台设备取一个新名字。已经手工创建的服务用 [`plugin access`](#按用途授权) 调整权限，配对不会接管同名账号。
+从 2.4.0 起可以在本机用一条命令创建独立服务、授予用途角色并签发限期令牌。每台设备取一个新名字。已经手工创建的服务用 [`plugin access`](#按用途授权) 调整权限，配对不会接管同名账号。
 
 1. **服务端一次设置。** 保留 HTTPS 证书、私钥和既有名单。只允许配对设备时设置 `ASTRA_MCP_PRINCIPAL=@paired`。保留旧服务可写成 `ASTRA_MCP_PRINCIPAL=desktop,@paired`。首次切换配置或更新服务版本后重启 `astra mcp serve`。以后新增、撤销配对无需重启。也可以继续只列出精确的服务名。
 2. **本机选择命令。** 在同一实例用文件 owner 操作。只读查询需要先在安装或更新对应包时加 `--service-read allow` 并确认。下面以只给笔记本共享已批准的游玩摘要为例。
@@ -30,11 +48,11 @@ astra mcp pair laptop personal --only vrcx.session
 
 服务启动沿用本机认证。为客户端创建独立 service 和角色，按需授予精确命令 scope，签发独立令牌，客户端用 Bearer 请求头发送。吊销用 `astra auth token revoke <id前缀>`。不向客户端分发 owner 令牌。
 
-服务每次验证身份，取角色与 src/core/mcp-policy.ts 的交集，子进程再用调用者令牌走一遍 CLI 的路由和鉴权。默认受限模式按命令和参数清单开放。单独授予 assets.read-owner 才允许 service 通过 lib stats、lib find、lib where 读本机 owner 的资产，不含其他主体私有记录。任务仍按发起人隔离。
+除上面的所有者模式外，服务每次验证身份，取角色与 `src/core/mcp-policy.ts` 的交集，子进程再用调用者令牌走一遍 CLI 的路由和鉴权。默认受限模式按命令和参数清单开放。单独授予 assets.read-owner 才允许 service 通过 lib stats、lib find、lib where 读本机 owner 的资产，不含其他主体私有记录。任务仍按发起人隔离。
 
 ## 按用途授权
 
-2.4.0 提供 `plugin access`。在服务对应的实例里使用本机文件 owner。先用服务名查看已有权限，或者只看关心的命令。以下例子用 `desktop` 代表一台设备。
+在服务对应的实例里使用本机文件 owner。先用服务名查看已有权限，或者只看关心的命令。以下例子用 `desktop` 代表一台设备。
 
 ```sh
 astra plugin access desktop --only weather,vrcx.session
@@ -45,6 +63,7 @@ astra plugin access desktop
 
 | 用途 | 本次计划能授予的范围 |
 | --- | --- |
+| `owner` | 本机所有者的业务及管理命令，含以后新增的命令，不接受 `--only` |
 | `public` | 已批准的公开查询，例如天气、B 站搜索、音乐搜索 |
 | `personal` | 上述查询及已批准的个人历史、收藏、游玩时长摘要等 |
 | `execute` | 必须使用独立服务并通过 `--only` 点名。包括 `bili.get`、`music.get` 和正式包在 `assistant.execute` 中声明的前台命令。允许所选命令的下载和写入参数 |
@@ -58,13 +77,13 @@ astra plugin access desktop personal --only vrcx.session
 astra plugin access desktop --only vrcx.session
 ```
 
-第二条在交互式终端询问一次。脚本请在相同参数后附 `--accept-plan <本次 planDigest>`，仅 `applied: true` 表示已应用。核对 `previous`、`grants`、`added` 和 `removed`。每次配置会**替换这个用途角色的完整权限**，要保留多项时在 `--only` 后用英文逗号全部列出。不提供 `--only` 时只选当下满足用途的命令，未来新增命令不会自动授予。若已有手工角色会被连带扩权，或用途角色被其他账号共用，命令会停止。
+第二条在交互式终端询问一次。脚本请在相同参数后附 `--accept-plan <本次 planDigest>`，仅 `applied: true` 表示已应用。核对 `previous`、`grants`、`added` 和 `removed`。每次配置会**替换这个用途角色的完整权限**，要保留多项时在 `--only` 后用英文逗号全部列出。`public` 和 `personal` 不提供 `--only` 时只选当下满足用途的命令。`execute` 要求指定命令。只有 `owner` 会自动授予未来新增的命令。若已有手工角色会被连带扩权，或用途角色被其他账号共用，命令会停止。
 
 `plugin access` 也能创建 service 并配置用途角色，令牌仍由你单独管理。新设备建议直接用 [`mcp pair`](#首次配对)。手工服务继续使用原有名单和令牌。`plugin access desktop off` 仅撤回此用途角色。
 
-**插件声明与设备授权。** [普通插件声明](plugins.md#由插件声明助手用途)的命令会自动出现在相应的用途预览中。宿主同时记录命令和当时的用途。把公开查询改为个人查询、执行命令或撤掉声明，原有授权都不能直接沿用。仅有通配符、同名命令或可信模式也不能替代用途授权。按新用途重新核对包和设备即可。
+**按用途受限的设备。** [普通插件声明](plugins.md#由插件声明助手用途)的命令会自动出现在相应的用途预览中。宿主同时记录命令和当时的用途。把公开查询改为个人查询、执行命令或撤掉声明，原有授权都不能直接沿用。仅有通配符、同名命令或可信模式也不能替代用途授权。按新用途重新核对包和设备即可。
 
-**游玩摘要的范围**仅限正式签名的 `vrcx`（stable-7 起）和无参数 `vrcx session`。宿主用固定查询确认单账号，再按默认 5 分钟间隔返回时长统计或数据不完整状态。多个账号时拒绝合并。服务不能指定账号、调整间隔、读取表、查询好友或列出世界访问记录。数据库权限与共享批准分别绑定确切包，停用、换包或移除后须重新核对。
+**个人查询模式下的游玩摘要**仅限正式签名的 `vrcx`（stable-7 起）和无参数 `vrcx session`。宿主用固定查询确认单账号，再按默认 5 分钟间隔返回时长统计或数据不完整状态。多个账号时拒绝合并。服务不能指定账号、调整间隔、读取表、查询好友或列出世界访问记录。数据库权限与共享批准分别绑定确切包，停用、换包或移除后须重新核对。
 
 ## 选择权限
 
@@ -75,10 +94,11 @@ astra plugin access desktop --only vrcx.session
 | CLI service | 另有 `mcp.cli` | 扩展命令目录，插件仍按审批范围只读 |
 | 可信 service | 同时具有 `mcp.cli`、`mcp.trusted` 和精确业务权限 | 可执行正式签名插件支持的前台业务，包括带写参数的操作 |
 | 本机 owner | 本机文件令牌 | 包管理、身份变更和业务操作。后台任务还须在绑定的执行节点运行 |
+| MCP owner | 名单内的独立设备和显式 `mcp.owner` | 使用本机所有者权限，保留业务检查和执行节点要求 |
 
 账号名不决定权限。现有 `mcp.cli` 不会自动获得可信权限。各角色取并集，单独的开关会对该账号已有的**所有精确授权**生效。首次初始化仍可在本机运行 `astra auth owner-token`。
 
-远程身份管理需要在可信 service 上再授予 `mcp.identity-admin`，并逐条授予所需命令。支持 `auth.owner-token`、`auth.role.add/grant/revoke`、`auth.principal.add/grant/disable/purge`、`auth.token.create/revoke`（斜线分隔的操作分别授权，例如 `auth.role.grant`）。通配符不能替代开关或精确授权。直接使用 service 令牌运行 CLI 不会获得这项委托。
+未启用 `owner` 时，远程身份管理需要在可信 service 上再授予 `mcp.identity-admin`，并逐条授予所需命令。支持 `auth.owner-token`、`auth.role.add/grant/revoke`、`auth.principal.add/grant/disable/purge`、`auth.token.create/revoke`（斜线分隔的操作分别授权，例如 `auth.role.grant`）。通配符不能替代开关或精确授权。直接使用 service 令牌运行 CLI 不会获得这项委托。
 
 这些命令可改变其他主体权限、签发令牌或轮换本机 owner 令牌。仅授予能完全管理实例的客户端，并核对其已有角色。升级前检查原有的 `auth.*` 精确授权，降级到 2.0.0 前复核角色，因为旧版不检查新开关。
 
@@ -86,7 +106,7 @@ astra plugin access desktop --only vrcx.session
 
 为可信 service 单独建立一个角色，显式授予 `mcp.cli` 和需要的精确命令 scope。只有字面值 `mcp.cli` 才启用 CLI 模式。它本身不给任何业务权限，通配符也不能代替这个开关。每次请求重新计算可见范围。CLI 模式会放宽受限目录与参数清单，保留命令路由、主体身份、本机限制和写参数检查。通配符可能开放敏感的核心管理能力，应只授权用到的命令。避免在聊天、日志或持久化配置中输入凭据。
 
-隐藏 worker、兼容别名、`mcp serve`、`mcp pair` 和标记为 `localOnly` 的命令不属于 RPC 目录。插件管理、外部 CLI 适配器和只允许本机处理的旧任务都不能由服务调用。普通模式的插件拒绝 `--download`、`--out`、`--notify`、`--force`、`--apply`、`--save`、`--upload` 和 `--sync` 等写参数。使用 `astra_help` 查看可用参数，`astra_run` 不接受 `--help` 或 `-h`。
+在这种模式下，隐藏 worker、兼容别名、`mcp serve`、`mcp pair` 和标记为 `localOnly` 的命令不属于 RPC 目录。插件管理、外部 CLI 适配器和只允许本机处理的旧任务都不能由服务调用。普通模式的插件拒绝 `--download`、`--out`、`--notify`、`--force`、`--apply`、`--save`、`--upload` 和 `--sync` 等写参数。使用 `astra_help` 查看可用参数，`astra_run` 不接受 `--help` 或 `-h`。
 
 部署时先创建未绑定的角色，核对 scope 后用 `astra auth principal grant <service-name> <role>` 单独绑定。保留之前的受限角色。撤回用 `astra auth principal grant <service-name> <role> --remove`，随后复核命令列表。撤回不终止已执行的任务。
 

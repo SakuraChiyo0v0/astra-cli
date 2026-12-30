@@ -1,10 +1,10 @@
 import type { Command } from './command.ts'
 import { intentGrant, intentPrefix } from './plugins/readonly.ts'
 import { trustedMode, identityAdmin, scopeOf } from './auth.ts'
-import { cliMode, permitted } from './mcp-policy.ts'
+import { cliMode, ownerMode, permitted } from './mcp-policy.ts'
 
 const scopes = (commands: Command[]) => commands.map((c) => scopeOf(c.name)).sort()
-const switches = new Set(['mcp.cli', 'mcp.trusted', 'mcp.identity-admin', 'bot.read', 'assets.read-owner'])
+const switches = new Set(['mcp.owner', 'mcp.cli', 'mcp.trusted', 'mcp.identity-admin', 'bot.read', 'assets.read-owner'])
 
 export function diagnose(
   pool: Command[],
@@ -34,7 +34,7 @@ export function diagnose(
   }
   // 只模拟增加 mcp.trusted 一个开关，不合成新业务权限。
   const trustedPreview =
-    cliMode(grants) && !trustedMode(grants) && allowlist !== 'excluded'
+    !ownerMode(grants) && cliMode(grants) && !trustedMode(grants) && allowlist !== 'excluded'
       ? permitted(commands, [...grants, 'mcp.trusted']).filter(
           (c) => c.provider?.trustedEligible || identityAdmin(c.name),
         )
@@ -60,7 +60,7 @@ export function diagnose(
   }
   for (const group of Object.values(excluded)) group.sort()
   return {
-    mode: trustedMode(grants) ? 'trusted' : cliMode(grants) ? 'cli' : 'restricted',
+    mode: ownerMode(grants) ? 'owner' : trustedMode(grants) ? 'trusted' : cliMode(grants) ? 'cli' : 'restricted',
     allowlist,
     commands: commands.length,
     visible: visible.sort(),

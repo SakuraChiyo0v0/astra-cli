@@ -24,12 +24,12 @@ export function management(host: Host): Command[] {
     }
   }
   return [
-    command('pair', '<设备名> [public|personal|execute|off]', '本机首次配对助手、查询状态或撤销配对。令牌只写到本机文件', 1, {
+    command('pair', '<设备名> [owner|public|personal|execute|off]', '配对设备、查看状态或断开。owner 可用本机全部业务及管理命令', 1, {
       ...mutation,
       only: { type: 'string', description: '按逗号指定本次设备的完整命令范围，执行用途必填' },
       days: { type: 'string', description: '设备令牌有效天数，默认 90 天，范围 1–3650' },
     }, 2),
-    command('access', '<服务名> [public|personal|execute|off]', '查看服务可见范围，按用途预览或确认独立角色', 1, {
+    command('access', '<服务名> [owner|public|personal|execute|off]', '查看或调整设备权限。owner 可用本机全部业务及管理命令', 1, {
       ...mutation, only:{type:'string',description:'诊断或限定精确命令，如 bili.history.search,github.library；执行模式必填'},
     }, 2),
     command('new', '<id> [--assistant public|personal|execute]', '在当前可信插件源码仓创建插件，默认不对助手声明命令', 1, {

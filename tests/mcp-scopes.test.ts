@@ -18,6 +18,19 @@ import { permitted } from '../src/core/mcp-policy.ts'
 import type { Command } from '../src/core/command.ts'
 
 const { diagnose } = await import(new URL('../scripts/mcp-scopes.mjs', import.meta.url).href)
+test('owner 跟随所有可调用命令，隐藏入口和服务启动除外，通配不产生所有者授权', () => {
+  const local = { ...item('plugin.install'), localOnly: true }
+  const items = [local, item('auth.role.add'), item('fresh.new', false), item('mcp.serve'), { ...item('worker'), hidden: true }]
+  const report = diagnose(items, ['mcp.owner'])
+  assert.equal(report.mode, 'owner')
+  assert.deepEqual(report.visible, ['auth.role.add', 'fresh.new', 'plugin.install'])
+  assert.deepEqual(report.excluded.localOnly, ['mcp.serve'])
+  assert.deepEqual(report.excluded.notPresent, [])
+  assert.deepEqual(report.trustedPreview, { added: [], expanded: [] })
+  assert.deepEqual(diagnose(items, ['mcp.owner'], { allowlist: 'excluded' }).visible, [])
+  for (const patterns of [['*'], ['mcp.*'], ['mcp.cli', 'mcp.trusted', '*']])
+    assert.deepEqual(permitted(items, patterns), [])
+})
 const exact = [
   'version',
   'bili.history.stats',

@@ -27,9 +27,14 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 
-const version = '2.5.0',
+const version = '2.6.0',
   prior = '0.93.0'
 // 已签发的 2.x 主程序。原始迁移收据保留，回退只切入口。
+const host250 = {
+  version: '2.5.0',
+  stub: 'aa0c58e303776aaa5a1a2c9147294f2901a0d12164f92eb2d84c90d1d5820a42',
+  tree: '2894c2ef50983f596a5bf07c1bf0e64a0620f089dbef2951831fbb79e6412ef1',
+}
 const host240 = {
   version: '2.4.0',
   stub: 'f1f894edfc514f3f11549c2c17a4149a76fd55b4d02b0d6ca05c48f9c69889cc',
@@ -316,8 +321,8 @@ export function verifyRemoval(proof, baseline, current) {
 }
 
 // 跨版本保留历史必须逐字匹配上一轮冻结的任务证明，且当前宿主已重新核对所有子项。
-export function verifyPriorJobs(seal, done, receipt, setup, sourceVersion) {
-  check(seal.prior === sourceVersion && done.coreRelease === sourceVersion &&
+export function verifyPriorJobs(seal, done, receipt, setup, sourceVersion, priorVersion = sourceVersion) {
+  check(seal.prior === priorVersion && done.coreRelease === sourceVersion &&
     seal.receipt === fingerprint(receipt) && seal.setupDigest === setup &&
     isDeepStrictEqual(seal.completedJobs, done), 'UPGRADE_BLOCKED')
 }
@@ -505,7 +510,7 @@ function upgrade(args, trial) {
     active = before === doc.stubSha256
   const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
   // 原始收据可能仍为 2.0.0。入口与已保存的回退副本决定直接来源版本。
-  const priorHosts = [host240, host231, host230, host221, host220, host210, host200]
+  const priorHosts = [host250, host240, host231, host230, host221, host220, host210, host200]
   const installed = priorHosts.find(h => h.version === record?.version)
   const fromV2 = Boolean(installed)
   const previousHost = priorHosts.find(h =>
@@ -513,7 +518,7 @@ function upgrade(args, trial) {
   if (fromV2) check(previousHost && previousHost.version >= installed.version, 'UPGRADE_INELIGIBLE')
   const updated = Boolean(opts['updated-plugins'])
   const musicSchedule = Boolean(opts['retain-music-schedule'])
-  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240].includes(previousHost), 'UPGRADE_INELIGIBLE')
+  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240, host250].includes(previousHost), 'UPGRADE_INELIGIBLE')
   const binding = join(plugins, 'upgrade-' + version + '-plugins.json')
   if (updated) check(fromV2 && record.preset === 'full' && !rebind, 'UPGRADE_INELIGIBLE')
   if (!updated && !rebind) check(!stat(binding), 'UPGRADE_BLOCKED')
@@ -621,19 +626,27 @@ function upgrade(args, trial) {
   if (!rebind) {
     const done = state.completedJobs
     check(state.incompatibleJobs === 0 || (
-      updated && ready && [host230, host231, host240].includes(previousHost) &&
+      updated && ready && [host230, host231, host240, host250].includes(previousHost) &&
       done && done.count === state.incompatibleJobs && digest(done.digest)
     ), 'UPGRADE_BLOCKED')
     if (state.incompatibleJobs && done.coreRelease !== previousHost.version) {
       const origin = priorHosts.find(h => h.version === done.coreRelease)
-      check(origin && priorHosts.indexOf(origin) > priorHosts.indexOf(previousHost), 'UPGRADE_BLOCKED')
-      const priorSeal = join(plugins, 'upgrade-' + previousHost.version + '-plugins.json')
-      check(stat(priorSeal)?.isFile(), 'UPGRADE_BLOCKED')
-      const seal = JSON.parse(bytes(priorSeal, 4096))
-      verifyPriorJobs(seal, done, record,
-        fingerprint({ ...settings, version: previousHost.version, coreTree: previousHost.tree }), origin.version)
-      check(hash(bytes(join(plugins, 'entry-' + origin.version + '.mjs'), 4096)) === origin.stub)
-      tree(release(target, origin.version), origin.tree)
+      check(origin, 'UPGRADE_BLOCKED')
+      // 旧任务可能已跨过多次升级。每一跳都要有收据，并严格向任务来源版本前进。
+      let host = previousHost
+      while (host !== origin) {
+        const priorSeal = join(plugins, 'upgrade-' + host.version + '-plugins.json')
+        check(stat(priorSeal)?.isFile(), 'UPGRADE_BLOCKED')
+        const seal = JSON.parse(bytes(priorSeal, 4096))
+        const parent = priorHosts.find(h => h.version === seal.prior)
+        check(parent && priorHosts.indexOf(parent) > priorHosts.indexOf(host) &&
+          priorHosts.indexOf(parent) <= priorHosts.indexOf(origin), 'UPGRADE_BLOCKED')
+        verifyPriorJobs(seal, done, record,
+          fingerprint({ ...settings, version: host.version, coreTree: host.tree }), origin.version, parent.version)
+        check(hash(bytes(join(plugins, 'entry-' + parent.version + '.mjs'), 4096)) === parent.stub)
+        tree(release(target, parent.version), parent.tree)
+        host = parent
+      }
     }
     const current = musicSchedule ? state.baselineWithoutMusic : state.scheduleDigest
     if (removal) removedSchedule = verifyRemoval(JSON.parse(bytes(removal, 1024 * 1024)), record.scheduleDigest, current)

@@ -103,22 +103,22 @@ export async function manage(action: string, ctx: CommandContext, host: Host) {
       for (const name of publicReads(id,info,base.body.packages.find(p=>p.id===id))) reviewed.add(scopeOf(name))
     const data = await profile(ctx, await commandPool(), base, reviewed, [...blocked.keys()], action === 'pair')
     if (action === 'pair' && data.mode === 'status') {
-      const { service, exists, linked, grants, allowlist, pairing, notice } = data
+      const { service, exists, linked, grants, effectiveMode, allowlist, pairing, notice } = data
       const hint=pairing?.state==='active'
         ? '调整命令用 astra plugin access '+service+'，断开设备用 astra mcp pair '+service+' off'
         : exists && !pairing
           ? '已有同名服务。调整权限用 astra plugin access '+service+'，首次配对请换一个设备名'
           : '可从公开查询开始预览 astra mcp pair '+service+' public --dry-run'
-      return { data: { service, exists, linked, grants, allowlist, pairing, notice, hint,
+      return { data: { service, exists, linked, grants, effectiveMode, allowlist, pairing, notice, hint,
         ...('checks' in data ? {checks:data.checks} : 'visible' in data ? {visible:data.visible,approvalRequired:data.approvalRequired} : {}) } }
     }
     if (data.mode === 'status' && 'checks' in data) {
-      const { service, exists, allowlist, checks } = data
-      return { data: { service, exists, allowlist, checks } }
+      const { service, exists, effectiveMode, allowlist, checks } = data
+      return { data: { service, exists, effectiveMode, allowlist, checks } }
     }
     if (data.mode === 'status' && 'visible' in data) {
-      const { service, exists, linked, manualRoles, grants, allowlist, visible, approvalRequired, disabled, blocked } = data
-      return { data: { service, exists, linked, manualRoles, grants, allowlist, visible, approvalRequired, disabled, blocked } }
+      const { service, exists, linked, manualRoles, grants, effectiveMode, allowlist, visible, approvalRequired, disabled, blocked } = data
+      return { data: { service, exists, linked, manualRoles, grants, effectiveMode, allowlist, visible, approvalRequired, disabled, blocked } }
     }
     return { data }
   }

@@ -34,15 +34,16 @@ astra bili info BV1GJ411x7h7
 
 ## 从哪里开始
 
-**[Astra CLI 2.4.0](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.4.0)** 新增以下入口。没有改过信任设置的实例沿用原来的确认方式。
+**[Astra CLI 2.6.0](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.6.0)** 支持把自己的设备设为 MCP 所有者。升级后原有授权保持不变。
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |
 | 自己在本机用 | `astra plugin trust` 查看当前模式。看过[官方来源的信任范围](docs/plugins.md#个人使用)后，可选 `astra plugin trust official` |
-| 第一次接入助手 | [配对一台设备](docs/MCP.md#首次配对)。例如只共享已批准的游玩摘要，运行 `astra mcp pair laptop personal --only vrcx.session` |
+| 自己的设备使用全部命令 | [开启所有者权限](docs/MCP.md#个人设备全开)。已有服务运行 `astra plugin access laptop owner --dry-run`，新设备运行 `astra mcp pair laptop owner --dry-run` |
+| 只共享某一项查询 | [配对一台设备](docs/MCP.md#首次配对)。例如只共享已批准的游玩摘要，运行 `astra mcp pair laptop personal --only vrcx.session` |
 | 查助手为什么看不到某条命令 | `astra plugin access desktop --only vrcx.session`。把 `desktop` 换成助手的服务名，参考[按用途授权](docs/MCP.md#按用途授权) |
 | 写一个插件，马上试一试 | 在[插件源码仓](https://github.com/SakuraChiyo0v0/astra-plugins)安装依赖后执行 `npm run dev -- vrcx session`。使用模拟记录，不连接个人数据库 |
-| 让新插件可供助手调用 | 在插件仓运行 `npm run plugin:new -- fieldnote --assistant public`。普通命令从[插件清单声明用途](docs/plugins.md#由插件声明助手用途)，无需修改宿主的命令表 |
+| 让新插件可供助手调用 | 所有者设备在插件启用后即可使用。要给其他设备单独共享查询，可在插件仓运行 `npm run plugin:new -- fieldnote --assistant public`，[在清单声明用途](docs/plugins.md#由插件声明助手用途) |
 
 需要 **Node.js 24 或更高版本**。从[发行页](https://github.com/SakuraChiyo0v0/astra-cli/releases)下载发行文件，按[安装指南](docs/release-assets.md)核验签名、预览并确认安装。程序目录和存放账号、数据的状态目录要分开。
 
@@ -155,7 +156,7 @@ SDK 1.4 支持[逐表审批数据库读取权限](docs/plugins.md)。在连接 S
 
 SDK 1.3 支持[跨插件调用与独立状态](docs/plugins.md)。[音乐收藏同步](https://github.com/SakuraChiyo0v0/astra-plugins/blob/main/docs/bili-music-sync.md)可从正式源单独安装。
 
-Astra 2.4.0 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
+Astra 2.6.0 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
 
 | 组件 | 负责什么 |
 | --- | --- |

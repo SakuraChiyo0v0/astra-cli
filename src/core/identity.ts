@@ -23,6 +23,8 @@ export interface Identity {
   /** 令牌来源；`local` 表示没有令牌。 */
   source: 'env' | 'file' | 'local'
   tokenId?: string
+  /** 通过 MCP 委托本机所有者时保留设备名，避免丢失审计来源。 */
+  mcpCaller?: string
   readOwnerAssets?: boolean
   readBiliHistory?: boolean
   pluginScopes?: string[]

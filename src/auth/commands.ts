@@ -79,6 +79,7 @@ const whoami: Command = {
           source: token.source,
         },
         tokenId: hit.tokenId,
+        ...(ident.mcpCaller ? { mcp: { mode: 'owner', service: ident.mcpCaller } } : {}),
         roles,
         scopeCount: patterns.length,
       })
@@ -134,11 +135,17 @@ const principalList: Command = {
   },
 }
 
+// 旧的委托管理权不能用于授予 owner 或代签这类服务的设备令牌。
+function checkOwnerGrant(scopes: string[]) {
+  if (currentIdentity().kind !== 'owner' && scopes.some(s => s.trim().toLowerCase() === 'mcp.owner'))
+    throw new AstraError('FORBIDDEN', '授予所有者权限或管理其设备令牌需要所有者身份')
+}
+
 const tokenCreate: Command = {
   name: 'auth token create',
   summary: '给主体发令牌（明文只显示这一次）',
   usage: 'astra auth token create <主体名> [--label 用途] [--days 90]',
-  notes: ['令牌只存 sha256，丢了只能重新发；`--days 0`（默认）表示不过期。'],
+  notes: ['令牌只存 sha256，丢了只能重新发；`--days 0`（默认）表示不过期。', 'MCP owner 调用只返回本机令牌文件路径。'],
   minArgs: 1,
   maxArgs: 1,
   options: {
@@ -149,19 +156,36 @@ const tokenCreate: Command = {
     const days = ctx.values.days === undefined ? 0 : Number(ctx.values.days)
     const db = await openAuth()
     try {
-      const made = await createToken(db, {
+      const input = {
         principal: ctx.positionals[0]!,
         ...(typeof ctx.values.label === 'string' ? { label: ctx.values.label } : {}),
         days,
+      }
+      const caller = currentIdentity()
+      if (caller.kind !== 'owner') {
+        const target = await findPrincipal(db, input.principal)
+        if (target) checkOwnerGrant(await allowedPatterns(db, target))
+      }
+      let cleanup: (() => void) | undefined
+      const made = await db.conn.tx(async (conn) => {
+        const { token, row, principal } = await createToken({ ...db, conn }, input)
+        if (!caller.mcpCaller) return { row, principal, delivery: {
+          token, hint: '把它放进调用方的 ASTRA_TOKEN 环境变量；服务端只存哈希，无法再取回明文',
+        } }
+        const { deliverToken } = await import('../core/mcp-pairing.ts')
+        const tokenFile = deliverToken(token, fn => { cleanup = fn })
+        return { row, principal, delivery: { tokenFile, hint: '令牌已写入本机实例目录，请私密交付，不要粘贴到聊天中。' } }
+      }).catch((error) => {
+        cleanup?.()
+        throw error
       })
       progress('auth.token_created', { principal: made.principal.name, id: made.row.id })
       return okResult({
-        token: made.token,
+        ...made.delivery,
         id: made.row.id,
         principal: made.principal.name,
         label: made.row.label,
         expiresAt: made.row.expiresAt,
-        hint: '把它放进调用方的 ASTRA_TOKEN 环境变量；服务端只存哈希，无法再取回明文',
       })
     } finally {
       await db.conn.close()
@@ -275,6 +299,7 @@ const roleGrant: Command = {
   async run(ctx) {
     const db = await openAuth()
     try {
+      checkOwnerGrant(ctx.positionals.slice(1))
       const added = await grantScope(db, ctx.positionals[0]!, ctx.positionals.slice(1))
       const all = await listGrants(db, ctx.positionals[0]!)
       return okResult({ added, total: all.length })
@@ -335,6 +360,7 @@ const principalGrant: Command = {
         const removed = await unassignRole(db, ctx.positionals[0]!, ctx.positionals[1]!)
         return okResult({ removed, roles: await principalRoles(db, ctx.positionals[0]!) })
       }
+      if (currentIdentity().kind !== 'owner') checkOwnerGrant(await listGrants(db, ctx.positionals[1]!))
       await assignRole(db, ctx.positionals[0]!, ctx.positionals[1]!)
       return okResult({ assigned: ctx.positionals[1], roles: await principalRoles(db, ctx.positionals[0]!) })
     } finally {

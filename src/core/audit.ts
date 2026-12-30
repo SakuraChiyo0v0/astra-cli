@@ -56,7 +56,8 @@ interface Row {
  */
 export function record(entry: AuditEntry): void {
   // 身份在调用时取：等到异步写入时，进程里的身份可能已经变了
-  const principal = currentIdentity().name
+  const actor = currentIdentity()
+  const principal = actor.mcpCaller ?? actor.name
   const write = run('insert into audit_log (at, action, summary, ok, error, detail, principal) values (?, ?, ?, ?, ?, ?, ?)', [
     new Date().toISOString(),
     entry.action,
