@@ -190,12 +190,6 @@ function alive(pid: number | null): boolean {
   }
 }
 
-/** 受限主体（带令牌且不是 owner）只能看自己起的任务。 */
-function ownerScope(): string | null {
-  const identity = currentIdentity()
-  return identity.kind === 'owner' ? null : identity.name
-}
-
 /** PG 的整数列可能回来是字符串，统一一次。 */
 function normalizeJob(row: JobRow): JobRow {
   return {
@@ -301,11 +295,8 @@ function jobMeta(
 }
 
 async function jobRow(id: string, domain?: string): Promise<JobRow> {
-  const scope = ownerScope()
   const rows = (await all<JobRow>('select * from jobs where id = ? or id like ?', [id, `${id}%`])).map(normalizeJob)
-  // 别人的任务当作不存在，不暴露它们的存在
-  const visible = scope ? rows.filter((r) => r.owner === scope) : rows
-  const filtered = domain ? visible.filter((r) => domainOf(r) === domain) : visible
+  const filtered = domain ? rows.filter((r) => domainOf(r) === domain) : rows
   if (filtered.length === 0) throw new AstraError('NOT_FOUND', `没有任务 ${id}`, { exitCode: 4, hint: '用 `jobs` 看最近的任务' })
   if (filtered.length > 1) throw new AstraError('AMBIGUOUS_ID', `任务 id 前缀 ${id} 对应多个任务`, { exitCode: 2, hint: '多写几位 id' })
   return filtered[0]!
@@ -435,8 +426,7 @@ export async function getJob(id: string, withItems: boolean, domain?: string): P
 
 export async function listJobs(limit: number, activeOnly: boolean, domain?: string): Promise<JobView[]> {
   const rows = (await all<JobRow>('select * from jobs order by created_at desc limit ?', [activeOnly ? 200 : limit])).map(normalizeJob)
-  const scope = ownerScope()
-  const visible = rows.filter((r) => (scope ? r.owner === scope : true)).filter((r) => !domain || domainOf(r) === domain)
+  const visible = rows.filter((r) => !domain || domainOf(r) === domain)
   const views: JobView[] = []
   for (const row of visible) views.push(await toView(row))
   return activeOnly ? views.filter((j) => j.status === 'running' || j.status === 'queued').slice(0, limit) : views
@@ -704,11 +694,10 @@ export async function cancelJob(id: string, domain?: string): Promise<JobView> {
     throw new AstraError('FORBIDDEN', '只能由原发起人在原实例中取消任务', { exitCode: 3 })
   if (meta?._abandoned || ['done', 'partial', 'failed', 'cancelled'].includes(row.status)) return toView(row)
   if (row.status !== 'interrupted') requireLocalProcess(meta)
-  const scope = ownerScope()
   const changed = await run(
     `update jobs set status = 'cancelled', updated_at = ? where id = ? and status=? and coalesce(pid,0)=?
-      and coalesce(meta,'')=?${scope ? ' and owner = ?' : ''}`,
-    [now(), row.id, row.status, row.pid ?? 0, row.meta ?? '', ...(scope ? [scope] : [])],
+      and coalesce(meta,'')=? and coalesce(owner,'')=?`,
+    [now(), row.id, row.status, row.pid ?? 0, row.meta ?? '', row.owner ?? ''],
   )
   if (!changed) throw new AstraError('JOB_CHANGED', '任务状态已变化，请重新查看', { retryable: true })
   if (row.status !== 'interrupted' && localProcess(meta) && alive(row.pid) && row.pid !== process.pid) {
@@ -784,7 +773,6 @@ export async function resumeJob(id: string, domain?: string): Promise<JobView> {
   )
   if (retryable === 0 && !(await import('./plugins/pending.ts')).retryFinish(view.domain, view.status))
     throw new AstraError('NOTHING_TO_RESUME', `任务 ${row.id} 没有需要重试的项`, { exitCode: 2 })
-  const scope = ownerScope()
   const saved = { ...view.meta }
   delete saved._dispatch
   if (view.meta?._astra) saved._executionNode = executionNodeId()
@@ -793,10 +781,10 @@ export async function resumeJob(id: string, domain?: string): Promise<JobView> {
       await (await import('./plugins/domain-jobs.ts')).claimDomainResume(conn, view)
     return conn.exec(
       `update jobs set status='queued', pid=null, error=null, updated_at=?, meta=? where id=? and status=?
-        and coalesce(meta,'')=?${scope ? ' and owner = ?' : ''}`,
+        and coalesce(meta,'')=? and coalesce(owner,'')=?`,
       [
         now(), view.meta?._astra || view.meta?._dispatch ? JSON.stringify(saved) : row.meta, row.id, view.status, row.meta ?? '',
-        ...(scope ? [scope] : []),
+        row.owner ?? '',
       ],
     )
   }

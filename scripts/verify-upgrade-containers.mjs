@@ -301,7 +301,7 @@ export async function verifyContainers(options) {
     const b = start('reader-b')
     assert.notEqual(a.pid, b.pid)
     assert.equal(a.cli('version').version, '0.93.0')
-    activate(a.upgrade(['--service-read', 'allow']), next)
+    activate(a.upgrade([]), next)
     assert.equal(b.cli('version').version, hostVersion)
     verify(a)
     verify(b)

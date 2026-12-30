@@ -27,9 +27,14 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 
-const version = '2.6.2',
+const version = '2.7.0',
   prior = '0.93.0'
 // 已签发的 2.x 主程序。原始迁移收据保留，回退只切入口。
+const host262 = {
+  version: '2.6.2',
+  stub: 'ec149aa9f7629d1204c20d0123e6c87dc0ead30f57bf4507e040756e7c3b3de7',
+  tree: '44d957c7574622a3df6f89a87ce99ad2a1ce18e68a7b3267a739d8da7d3d6ee7',
+}
 const host261 = {
   version: '2.6.1',
   stub: '219bc69ba3597d4a120b50c10910737b3c64abf1e558b8a0ff632d2e83f914af',
@@ -338,10 +343,10 @@ export function verifyRemoval(proof, baseline, current) {
 }
 
 // 跨版本保留历史必须逐字匹配上一轮冻结的任务证明，且当前宿主已重新核对所有子项。
-export function verifyPriorJobs(seal, done, receipt, setup, sourceVersion, priorVersion = sourceVersion) {
-  check(seal.prior === priorVersion && done.coreRelease === sourceVersion &&
+export function verifyPriorJobs(seal, proof, receipt, setup, sourceVersion, priorVersion = sourceVersion, field = 'completedJobs') {
+  check(seal.prior === priorVersion && proof.coreRelease === sourceVersion &&
     seal.receipt === fingerprint(receipt) && seal.setupDigest === setup &&
-    isDeepStrictEqual(seal.completedJobs, done), 'UPGRADE_BLOCKED')
+    ['completedJobs', 'interruptedJobs'].includes(field) && isDeepStrictEqual(seal[field], proof), 'UPGRADE_BLOCKED')
 }
 
 function inspectMigration(exe, home) {
@@ -361,7 +366,7 @@ function verifyNodeTransfer(report) {
 function parseOptions(argv) {
   let values
   try {
-    const strings = ['removed-schedule-proof', 'signature', 'home', 'target', 'preset', 'service-read', 'accept-plan']
+    const strings = ['removed-schedule-proof', 'signature', 'home', 'target', 'preset', 'accept-plan']
     const switches = ['dry-run', 'rollback', 'resume', 'prepare-only', 'shared-home', 'rebind-node', 'updated-plugins', 'retain-music-schedule', 'retain-interrupted-jobs']
     const options = Object.fromEntries([
       ...strings.map((k) => [k, { type: 'string' }]),
@@ -379,7 +384,6 @@ function parseOptions(argv) {
       (values['dry-run'] ? values['accept-plan'] === undefined : digest(values['accept-plan'])) &&
       [values.rollback, values.resume, values['rebind-node']].filter(Boolean).length <= 1 &&
       (!values.preset || ['core', 'full'].includes(values.preset)) &&
-      (!values['service-read'] || ['allow', 'deny'].includes(values['service-read'])) &&
       (!values['rebind-node'] || values['shared-home']) &&
       !['ASTRA_DB_URL', 'ASTRA_PLUGIN_HOME', 'ASTRA_PLUGIN_STORE', 'ASTRA_PLUGIN_INDEX', 'ASTRA_TOKEN'].some(
         (k) => process.env[k],
@@ -446,7 +450,7 @@ export function verifyRetainedPackages(doctor, mode, expected) {
   return items
 }
 function summary(plan) {
-  if (!plan) return { packages: [], retained: 0, needsApproval: [], approvedQueries: {}, commands: 0 }
+  if (!plan) return { packages: [], retained: 0, needsApproval: [], commands: 0 }
   const all = [...Object.values(plan.domainJobs).flat(), ...(plan.jobs ?? [])]
   check(
     all.every((j) => j.legacy && ['cancelled', 'failed', 'interrupted', 'partial'].includes(j.status)) &&
@@ -475,7 +479,6 @@ function summary(plan) {
     ),
     retained: plan.retained?.count ?? 0,
     needsApproval: plan.needsApproval,
-    approvedQueries: { ...plan.approvedQueries, ...(plan.serviceRead?.length ? { bili: plan.serviceRead } : {}) },
     commands: plan.addedCommands.length,
   }
 }
@@ -532,7 +535,7 @@ function upgrade(args, trial) {
     active = before === doc.stubSha256
   const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
   // 原始收据可能仍为 2.0.0。入口与已保存的回退副本决定直接来源版本。
-  const priorHosts = [host261, host260, host250, host240, host231, host230, host221, host220, host210, host200]
+  const priorHosts = [host262, host261, host260, host250, host240, host231, host230, host221, host220, host210, host200]
   const installed = priorHosts.find(h => h.version === record?.version)
   const fromV2 = Boolean(installed)
   const previousHost = priorHosts.find(h =>
@@ -540,7 +543,7 @@ function upgrade(args, trial) {
   if (fromV2) check(previousHost && previousHost.version >= installed.version, 'UPGRADE_INELIGIBLE')
   const updated = Boolean(opts['updated-plugins'])
   const musicSchedule = Boolean(opts['retain-music-schedule'])
-  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240, host250, host260, host261].includes(previousHost), 'UPGRADE_INELIGIBLE')
+  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240, host250, host260, host261, host262].includes(previousHost), 'UPGRADE_INELIGIBLE')
   const binding = join(plugins, 'upgrade-' + version + '-plugins.json')
   if (updated) check(fromV2 && record.preset === 'full' && !rebind, 'UPGRADE_INELIGIBLE')
   if (!updated && !rebind) check(!stat(binding), 'UPGRADE_BLOCKED')
@@ -554,7 +557,6 @@ function upgrade(args, trial) {
   const fallback = fromV2 ? previousHost : { ...trustedPrior, version: prior }
   const savedEntry = fromV2 ? join(plugins, 'entry-' + previousHost.version + '.mjs') : priorBackup
   const preset = opts.preset ?? record?.preset ?? (legacy ? 'full' : 'core')
-  const policy = opts['service-read'] ?? record?.policy ?? 'deny'
   const full = preset === 'full'
   const offline = join(source, 'plugins')
   const readOnly = Boolean(prepare)
@@ -572,27 +574,30 @@ function upgrade(args, trial) {
     targetKey,
     legacy,
     preset,
-    policy,
     shared: Boolean(shared),
     coreTree: doc.coreTree,
     index: doc.plugins.indexSha256,
   }
   const setupDigest = fingerprint(settings)
-  const expectedSetup = fromV2
-    ? fingerprint({ ...settings, version: installed.version, coreTree: installed.tree })
-    : setupDigest
+  // 历史签发收据按原字段顺序验算，原字段不再影响新安装或新授权。
+  function priorSetup(host) {
+    check(['allow', 'deny'].includes(record.policy), 'UPGRADE_INELIGIBLE')
+    return fingerprint({
+      version: host.version, targetKey, legacy, preset, policy: record.policy,
+      shared: Boolean(shared), coreTree: host.tree, index: doc.plugins.indexSha256,
+    })
+  }
+  const expectedSetup = fromV2 ? priorSetup(installed) : setupDigest
   if (record)
     check(
       record.setup === expectedSetup &&
         record.version === (fromV2 ? installed.version : version) &&
         record.preset === preset &&
-        record.policy === policy &&
         record.legacy === legacy,
       'UPGRADE_INELIGIBLE',
     )
   if (!legacy && !record) check(!before && isEmpty(home) && isEmpty(target), 'UPGRADE_INELIGIBLE')
   check(!legacy || full, 'UPGRADE_INELIGIBLE')
-  check(full || policy === 'deny', 'INVALID_INPUT')
   check(!active || ((rollback || rebind) && record), 'UPGRADE_INELIGIBLE')
   if (rollback) check(canSwitch && active && record?.ready, 'UPGRADE_INELIGIBLE')
   if (resume) check(canSwitch && (old || previous) && record?.ready, 'UPGRADE_INELIGIBLE')
@@ -648,17 +653,19 @@ function upgrade(args, trial) {
   const parked = state.interruptedJobs
   const retain = Boolean(opts['retain-interrupted-jobs'])
   check(retain === Boolean(parked) && (!retain || (
-    !rebind && updated && ready && previousHost && parked.coreRelease === previousHost.version &&
+    !rebind && updated && ready && previousHost &&
     parked.count === 1 && parked.queued > 0 && digest(parked.digest) && digest(parked.pending)
   )), 'UPGRADE_BLOCKED')
   if (!rebind) {
     const done = state.completedJobs
     check(state.incompatibleJobs === 0 || (
-      updated && ready && [host230, host231, host240, host250, host260, host261].includes(previousHost) &&
+      updated && ready && [host230, host231, host240, host250, host260, host261, host262].includes(previousHost) &&
       (done?.count ?? 0) + (parked?.count ?? 0) === state.incompatibleJobs && (!done || digest(done.digest))
     ), 'UPGRADE_BLOCKED')
-    if (done && done.coreRelease !== previousHost.version) {
-      const origin = priorHosts.find(h => h.version === done.coreRelease)
+    // 中断任务和已完成任务可能各自来自不同版本。逐个核对原始版本至今的所有收据。
+    for (const [field, proof] of [['completedJobs', done], ['interruptedJobs', parked]]) {
+      if (!proof || proof.coreRelease === previousHost.version) continue
+      const origin = priorHosts.find(h => h.version === proof.coreRelease)
       check(origin, 'UPGRADE_BLOCKED')
       // 旧任务可能已跨过多次升级。每一跳都要有收据，并严格向任务来源版本前进。
       let host = previousHost
@@ -669,8 +676,7 @@ function upgrade(args, trial) {
         const parent = priorHosts.find(h => h.version === seal.prior)
         check(parent && priorHosts.indexOf(parent) > priorHosts.indexOf(host) &&
           priorHosts.indexOf(parent) <= priorHosts.indexOf(origin), 'UPGRADE_BLOCKED')
-        verifyPriorJobs(seal, done, record,
-          fingerprint({ ...settings, version: host.version, coreTree: host.tree }), origin.version, parent.version)
+        verifyPriorJobs(seal, proof, record, priorSetup(host), origin.version, parent.version, field)
         check(hash(bytes(join(plugins, 'entry-' + parent.version + '.mjs'), 4096)) === parent.stub)
         tree(release(target, parent.version), parent.tree)
         host = parent
@@ -714,8 +720,6 @@ function upgrade(args, trial) {
     'full',
     '--offline',
     offline,
-    '--service-read',
-    policy,
     ...(legacy ? ['--retain-legacy', prior] : []),
   ]
   let approval, preview, oldState
@@ -766,7 +770,6 @@ function upgrade(args, trial) {
     action,
     version,
     preset,
-    serviceRead: policy,
     sharedHome: Boolean(shared),
     prepareOnly: readOnly,
     ...(removedSchedule ? {removedSchedule} : {}),
@@ -805,7 +808,6 @@ function upgrade(args, trial) {
       setup: setupDigest,
       preset,
       legacy,
-      policy,
       packageStamp: pkgStamp(approval?.packages ?? []),
       instance: shared ? sharedId : null,
       scheduleDigest: state.scheduleDigest,

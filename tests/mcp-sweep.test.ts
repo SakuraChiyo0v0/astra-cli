@@ -5,8 +5,7 @@ import type {Conn} from '../src/core/db/adapter.ts'
 import * as bili from './legacy/bili/download.ts'
 import type {DashStream} from './legacy/bili/api.ts'
 import * as kan from './legacy/novel/sources/kanunu.ts'
-import {validateArgs} from '../src/core/mcp-policy.ts'
-import type {Command} from '../src/core/command.ts'
+import {validArgs} from '../src/core/mcp-policy.ts'
 
 test('aggregate without GROUP BY literal, preserve grouped stats',async()=>{
   const sql:string[]=[]
@@ -31,8 +30,7 @@ test('single story in writer table, never mistake a synopsis for a book',()=>{
   assert.equal(kan.inlineStory(html).length,36)
   assert.deepEqual(kan.inlineStory('<td align="left"><p>简介</p></td>'),[])
 })
-test('MCP admits named comic group but not an arbitrary path',()=>{
-  const c={name:'comic get',options:{group:{},out:{}}} as unknown as Command
-  assert(validateArgs(c,['test','--group','单话']))
-  assert(!validateArgs(c,['test','--out','bad']))
+test('MCP 允许将分组与输出参数原样交给漫画命令',()=>{
+  assert(validArgs(['test','--group','单话']))
+  assert(validArgs(['test','--out','dir']))
 })

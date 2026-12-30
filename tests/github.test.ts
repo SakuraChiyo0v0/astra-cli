@@ -8,7 +8,7 @@ import { sync, search, snapshot, discover, history } from './legacy/github/libra
 import { add, poll, subscriptions, subscription } from './legacy/github/watch.ts'
 import { monitor } from './legacy/github/monitor.ts'
 import { domain } from './legacy/github/manifest.ts'
-import { permitted, validateArgs } from '../src/core/mcp-policy.ts'
+import { callable, validArgs } from '../src/core/mcp-policy.ts'
 import { publicClient } from './legacy/github/api.ts'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -46,11 +46,9 @@ test('GitHub 只允许明确的仓库或用户，不接受任意请求路径', (
   assert.equal(subscription('User', 'author').key, 'author:user')
 })
 
-test('设备只有精确授权才能发现公开命令，不能发送通知', () => {
-  assert.deepEqual(permitted(domain.commands, ['mcp.cli', '*', 'github.*']), [])
-  const visible = permitted(domain.commands, ['mcp.cli', 'github.monitor', 'github.library', 'github.discover'])
-  assert.deepEqual(visible.map(c => c.name), ['github library', 'github discover', 'github monitor'])
-  for (const c of visible) assert.equal(validateArgs(c, ['--notify'], true), false)
+test('个人设备能发现全部 GitHub 公开命令并传递通知选项', () => {
+  assert.deepEqual(domain.commands.filter(callable), domain.commands.filter(c => !c.hidden))
+  assert.ok(validArgs(['--notify']))
 })
 
 test('公开客户端只读公开端点，不带凭据，拒绝任意地址', async t => {
@@ -74,7 +72,7 @@ test('非 owner 不能调用宿主机 gh', async t => {
   for (const cmd of domain.commands) await assert.rejects(
     cmd.run({ positionals: [], values: {}, signal: new AbortController().signal }), { code: 'FORBIDDEN' })
   writeFileSync(join(process.env.ASTRA_HOME!, 'github-public-user'), 'demo')
-  setIdentity({ kind: 'service', name: 'test', id: 's', source: 'env', readPublicGithub: true })
+  setIdentity({ kind: 'service', name: 'test', id: 's', source: 'env' })
   for (const cmd of domain.commands) await assert.rejects(
     cmd.run({ positionals: [], values: { notify: true }, signal: new AbortController().signal }), { code: 'FORBIDDEN' })
 })

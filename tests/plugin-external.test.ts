@@ -17,7 +17,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { AstraError } from '../src/core/errors.ts'
 import { listAudit } from '../src/core/audit.ts'
-import { permitted } from '../src/core/mcp-policy.ts'
+import { callable } from '../src/core/mcp-policy.ts'
 import { setIdentity, currentIdentity } from '../src/core/identity.ts'
 import { closeState } from '../src/core/state.ts'
 import { externalCommands, runPinnedJson, searchArguments, searchResult } from '../src/core/plugins/external.ts'
@@ -226,7 +226,7 @@ test('外部试点默认不登记，拒绝远程身份，错误版本只影响�
   const [cmd] = externalCommands()
   assert.equal(cmd?.name, 'bili-ext search')
   assert.equal(cmd?.localOnly, true)
-  assert.deepEqual(permitted([cmd!], ['mcp.cli', '*', 'bili-ext.search']), [])
+  assert.ok(callable(cmd!))
   const args = { positionals: ['PRIVATE-KEYWORD'], values: {}, signal: t.signal }
   setIdentity({ id: 'fixture', name: 'test', kind: 'service', source: 'env' })
   await assert.rejects(cmd!.run(args), expected('FORBIDDEN'))

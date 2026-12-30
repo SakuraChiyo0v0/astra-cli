@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { setPinnedEntry } from '../src/core/entry.ts'
 import * as jobs from '../src/core/jobs.ts'
 import { closeState, run, one, tx } from '../src/core/state.ts'
-import { openAuth, createToken, revokeToken } from '../src/core/auth.ts'
+import { openAuth, createToken } from '../src/core/auth.ts'
 import { setIdentity, setToken, currentIdentity, saveLocalToken } from '../src/core/identity.ts'
 import { instanceId } from '../src/core/paths.ts'
 import { AstraError } from '../src/core/errors.ts'
@@ -675,7 +675,7 @@ test('吊销令牌后原任务只允许同主体用新令牌放弃，不能借�
   await jobs.cancelJob(job.id)
   const db = await openAuth()
   try {
-    await revokeToken(db, owner.row.id)
+    await db.conn.exec('update astra_token set revoked_at=? where id=?', [new Date().toISOString(), owner.row.id])
     await assert.rejects(jobs.abandonJob(job.id), { code: 'FORBIDDEN' })
     owner = await createToken(db, { principal: 'owner' })
     saveLocalToken(owner.token)

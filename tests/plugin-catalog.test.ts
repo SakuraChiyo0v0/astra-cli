@@ -4,7 +4,7 @@ import { route } from './fixtures/compat-host.ts'
 import { DOMAINS } from './fixtures/compat-domains.ts'
 import { setDomainEntries } from '../src/core/domains-runtime.ts'
 import { getCommandRegistry } from '../src/core/registry.ts'
-import { permitted } from '../src/core/mcp-policy.ts'
+import { callable } from '../src/core/mcp-policy.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -37,8 +37,8 @@ test('缺失 quark 只隔离 cloud，读取清单与路由均不加载业务代�
   } finally { setDomainEntries(DOMAINS) }
 })
 
-test('插件管理入口只对本地开放，完整 MCP 模式的通配授权也不可见', async () => {
+test('插件管理入口需要文件所有者，个人设备也能发现', async () => {
   const hit = await route(['plugin', 'install', 'beatsaver'])
   assert.ok(hit)
-  assert.deepEqual(permitted([hit.command], ['mcp.cli', '*']), [])
+  assert.ok(hit.command.localOnly && callable(hit.command))
 })

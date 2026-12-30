@@ -9,8 +9,7 @@ import { pluginContext } from '../src/core/plugins/context.ts'
 import { snapshot } from '../src/core/plugins/state.ts'
 import type { Bundle } from '../src/core/plugins/loader.ts'
 import { setIdentity } from '../src/core/identity.ts'
-import { permitted } from '../src/core/mcp-policy.ts'
-import { publicReads } from '../src/core/plugins/access.ts'
+import { callable } from '../src/core/mcp-policy.ts'
 import type { Command } from '../src/core/command.ts'
 
 process.env.ASTRA_PLUGIN_HOME = mkdtempSync(join(tmpdir(),'astra-compose-'))
@@ -43,13 +42,10 @@ test('状态按插件分区，旧修订和拒绝授权均不会覆盖现有数�
   await assert.rejects(denied.write(2,5),/blocked/)
   assert.deepEqual(state.read(),{revision:2,value:{foo:3}})
 })
-test('MCP 精确授权只开放三个查询，即使给 service 通配也不能委托 owner',async()=>{
-  const reads = publicReads(id,{manifest,commands})
-  assert.deepEqual(reads,[id+' status',id+' pending',id+' history'])
-  const pool:Command[] = reads.map(name=>({name,summary:name,usage:name,run:async()=>({data:null}),
-    provider:{pluginId:id,generation:1,digest:'fixture',serviceRead:true}}))
-  assert.equal(permitted(pool,['*','mcp.cli']).length,0)
-  assert.equal(permitted(pool,[id+'.status']).length,1)
+test('组合插件全部公开命令可发现，服务身份不能跳过所有者交接',async()=>{
+  const pool:Command[] = commands.map(({path})=>({name:id+' '+path[0],summary:'',usage:'',run:async()=>({data:null}),
+    provider:{pluginId:id,generation:1,digest:'fixture'}}))
+  assert.equal(pool.filter(callable).length,5)
   setIdentity({kind:'service',source:'env',name:'test',id:'test'})
   const ctx=pluginContext({signal:new AbortController().signal,values:{},positionals:[]},[])
   compose(ctx,{base:snapshot(),manifest} as Bundle,id+' status',()=>assert.fail('不应派发'))

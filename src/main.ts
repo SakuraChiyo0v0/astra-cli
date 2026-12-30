@@ -23,8 +23,9 @@ import { runDoctor } from './core/doctor.ts'
 import { clearSessions } from './core/sessions.ts'
 import { dbCommands } from './core/db/commands.ts'
 import { libCommands } from './core/db/lib-commands.ts'
-import { identityAdmin, delegatedIdentityAdmin, trustedMode, allowedPatterns, authorize, openAuth, resolveToken, scopeOf } from './core/auth.ts'
-import { botQuery, matchesIntent, writeOptions } from './core/plugins/readonly.ts'
+import { isOwner, openAuth, resolveToken } from './core/auth.ts'
+import { admittedService, deviceCommands } from './core/mcp-pairing.ts'
+import { callable, validArgs } from './core/mcp-policy.ts'
 import { currentIdentity, readToken, setIdentity, setToken } from './core/identity.ts'
 import { checkHandoff, setRoute } from './core/dispatch.ts'
 import { setCommandRegistry } from './core/registry.ts'
@@ -61,21 +62,7 @@ const help: Command = {
     // `help lol` / `astra lol --help` 只看一个领域，不必把 20 个都加载一遍
     const head = positionals[0]
     const pool = head && (await catalog()).byHead.has(head) ? await commandsFor(head) : await allCommands()
-    const who = currentIdentity()
-    const local = who.kind === 'owner' && who.source !== 'env'
-    const visible = pool.filter(c => {
-      if (c.hidden || !c.name.startsWith(prefix)) return false
-      if (local) return true
-      if (c.localOnly) return false
-      const grants = who.pluginScopes ?? []
-      if (identityAdmin(c.name))
-        return !c.provider && who.kind === 'service' && who.trustedPluginCommand === 'help' && delegatedIdentityAdmin(c.name, grants)
-      if (!c.provider) return true
-      if (!grants.includes(scopeOf(c.name)) || !matchesIntent(c, grants)) return false
-      if (who.kind === 'bot') return c.provider.serviceRead && botQuery(c.name, grants)
-      return who.kind === 'service' && (c.provider.serviceRead ||
-        (who.trustedPluginCommand === 'help' && !!c.provider.trustedEligible))
-    })
+    const visible = pool.filter(c => !c.hidden && c.name.startsWith(prefix))
     if (visible.length === 0) throw new AstraError('NOT_FOUND', `没有以「${prefix}」开头的命令`, { exitCode: 4 })
     return {
       data: {
@@ -107,8 +94,7 @@ const help: Command = {
             ],
           }
           : {}),
-        commands: visible.map(c => describeCommand(!local && c.provider?.summaryOnly
-          ? {...c,options:{},notes:undefined,usage:'astra '+c.name} : c)),
+        commands: visible.map(describeCommand),
       },
     }
   },
@@ -427,6 +413,7 @@ const auditCmd: Command = {
 
 /** core 自带的顶层命令：不属于任何领域，总是在。 */
 const CORE_COMMANDS: Command[] = [
+  ...deviceCommands,
   {
     name:'job legacy',summary:'核验历史任务的原版执行器，确认后仅用原版本恢复该任务',
     usage:'astra job legacy <完整任务 ID> [--confirm <完整任务 ID>]',
@@ -449,7 +436,7 @@ const CORE_COMMANDS: Command[] = [
     }
   },
   {
-    name: 'mcp serve', summary: 'Serve Astra MCP over HTTPS', usage: 'astra mcp serve', maxArgs: 0,
+    name: 'mcp serve', localOnly: true, summary: 'Serve Astra MCP over HTTPS', usage: 'astra mcp serve', maxArgs: 0,
     async run({ signal }) {
       const { serve } = await import('./mcp.ts')
       await serve(version(), () => catalog(true).then(c => c.all), route, signal)
@@ -490,7 +477,6 @@ async function commandsFor(head: string | undefined): Promise<Command[]> {
   return (await catalog()).byHead.get(head ?? '') ?? []
 }
 
-// 供 `astra auth doctor` 之类需要完整清单的命令读取（避免 import main 形成环）
 setCommandRegistry(allCommands)
 
 /** 最长前缀匹配：`music job cancel x` 先匹配 `music job cancel`，再退到 `music job`。 */
@@ -594,145 +580,60 @@ export async function main(): Promise<number> {
   process.once('SIGTERM', onSignal)
   try {
     const parsed = parseCommandArgs(routed.command, restoreCommandFlags(argv, routed.command, routed.rest))
-    // 身份 + 判权。**没有令牌不等于 owner**：身份只能来自令牌，缺就拒绝。
-    const bootstrap = new Set(['auth.owner-token', 'help', 'version'])
+    const { command } = routed
+    const expected = process.env.ASTRA_EXPECT_COMMAND
     let bearer = readToken()
-    if (!bearer && !bootstrap.has(scopeOf(routed.command.name))) {
-      throw new AstraError('AUTH_REQUIRED', '缺少令牌：无法确认身份', {
+    delete process.env.ASTRA_EXPECT_COMMAND
+    delete process.env.ASTRA_TOKEN
+    if (!bearer && (expected !== undefined || !['auth owner-token', 'help', 'version'].includes(command.name))) {
+      throw new AstraError('AUTH_REQUIRED', '缺少本机令牌', {
         exitCode: 3,
-        hint: '本机首次使用：`astra auth owner-token` 生成 owner 令牌（写入 <ASTRA_HOME>/token，600）；其他调用方设置 ASTRA_TOKEN',
+        hint: '本机首次使用请执行 `astra auth owner-token`',
       })
     }
     if (bearer) {
       const auth = await openAuth()
       try {
         let hit = await resolveToken(auth, bearer.token)
-        if (!hit) {
-          throw new AstraError('AUTH_INVALID_TOKEN', '令牌无效（已吊销 / 过期 / 主体停用）', {
-            exitCode: 3,
-            hint: '换一个有效令牌；本机可用 `astra auth owner-token --rotate` 重发 owner 令牌',
-          })
-        }
-        // 服务端只交付设备凭据。子进程重新核验路由、设备、令牌、名单和实时授权后，
-        // 才能使用本实例的文件 owner。后台任务与本机 CLI 因而使用同一份真实绑定。
-        const expected = process.env.ASTRA_EXPECT_COMMAND
-        delete process.env.ASTRA_EXPECT_COMMAND
-        delete process.env.ASTRA_TOKEN
-        const via = expected ? checkHandoff(expected, routed.command, { id: hit.principal.id, tokenId: hit.tokenId }) : undefined
+        if (!hit) throw new AstraError('AUTH_INVALID_TOKEN', '令牌无效、已过期或已停用', { exitCode: 3 })
+        const via = expected === undefined ? undefined :
+          checkHandoff(expected, command, { id: hit.principal.id, tokenId: hit.tokenId })
         let mcpCaller: string | undefined
-        if (via === 'mcp.owner') {
-          const { admittedService } = await import('./core/mcp-pairing.ts')
-          const { ownerMode, permitted, validateArgs } = await import('./core/mcp-policy.ts')
-          const grants = await allowedPatterns(auth, hit.principal)
-          if (bearer.source !== 'env' || !ownerMode(grants) ||
-              !(await admittedService(auth, process.env.ASTRA_MCP_PRINCIPAL ?? '', hit.principal, hit.tokenId)) ||
-              !permitted([routed.command], grants).length ||
-              !validateArgs(routed.command, routed.rest, true, false, true))
-            throw new AstraError('FORBIDDEN', 'MCP 所有者委托已失效', { exitCode: 3 })
+        // 子进程重新核对设备和命令，再读取本实例的令牌。任务绑定始终属于实际所有者。
+        if (via === 'mcp') {
+          if (bearer.source !== 'env' || !callable(command) || !validArgs(routed.rest) ||
+              !(await admittedService(auth, process.env.ASTRA_MCP_PRINCIPAL ?? '', hit.principal, hit.tokenId)))
+            throw new AstraError('FORBIDDEN', '设备配对或命令已变化', { exitCode: 3 })
           mcpCaller = hit.principal.name
           const local = readToken()
           const owner = local?.source === 'file' ? await resolveToken(auth, local.token) : null
-          if (!local || owner?.principal.kind !== 'owner')
-            throw new AstraError('FORBIDDEN', '此实例缺少有效的本机所有者凭据', { exitCode: 3 })
+          if (!local || !owner || !isOwner(owner.principal))
+            throw new AstraError('FORBIDDEN', '本机所有者令牌不可用', { exitCode: 3 })
           bearer = local
           hit = owner
         }
-        const principal = hit.principal
-        setIdentity({
-          id: principal.id,
-          kind: principal.kind,
-          name: principal.name,
-          source: bearer.source,
-          tokenId: hit.tokenId,
-          ...(mcpCaller ? { mcpCaller } : {}),
-          ...((principal.kind === 'service' || principal.kind === 'bot') && (routed.command.name === 'help' || routed.command.provider?.summaryOnly)
-            ? { pluginScopes: await allowedPatterns(auth, principal) }
-            : {}),
-          readPublicGithub:
-            principal.kind === 'service' &&
-            routed.command.name.startsWith('github ') &&
-            (await allowedPatterns(auth, principal)).includes(scopeOf(routed.command.name)),
-          // Sharing personal viewing history requires the exact query grant, never a wildcard.
-          readBiliHistory:
-            principal.kind === 'service' &&
-            ['bili history stats', 'bili history search'].includes(routed.command.name) &&
-            (await allowedPatterns(auth, principal)).includes(scopeOf(routed.command.name)),
-          // Only an explicit grant permits sharing the local library. Wildcards do not opt in.
-          readOwnerAssets:
-            principal.kind === 'service' &&
-            ['lib stats', 'lib find', 'lib where'].includes(routed.command.name) &&
-            (await allowedPatterns(auth, principal)).includes('assets.read-owner'),
-        })
+        const { principal, tokenId } = hit
+        if (!isOwner(principal) || ((command.localOnly || command.provider) && bearer.source !== 'file'))
+          throw new AstraError('FORBIDDEN', '此命令需要本机所有者', { exitCode: 3 })
+        setIdentity({ id: principal.id, name: principal.name, kind: principal.kind, source: bearer.source, tokenId,
+          ...(mcpCaller ? { mcpCaller } : {}) })
         setToken(bearer.token)
-        const scope = scopeOf(routed.command.name)
-        let viaTrustedMcp = false
-        let delegated = false
-        if (via && via !== 'mcp.owner') {
-          if (via === 'schedule') {
-            const { acceptSchedule } = await import('./core/schedule.ts')
-            completeSchedule = await acceptSchedule(process.env.ASTRA_SCHEDULE_RUN)
-            delete process.env.ASTRA_SCHEDULE_RUN
-          } else {
-            const { permitted, cliMode, ownerMode, validateArgs, trustedPlugin } = await import('./core/mcp-policy.ts')
-            const grants = await allowedPatterns(auth, principal)
-            const trusted = trustedMode(grants)
-            const full = cliMode(grants)
-            if (
-              principal.kind !== 'service' ||
-              ownerMode(grants) ||
-              via !== (trusted ? 'mcp.trusted' : full ? 'mcp.cli' : 'mcp') ||
-              !permitted([routed.command], grants).length ||
-              !validateArgs(routed.command, routed.rest, full, trusted)
-            )
-              throw new AstraError('FORBIDDEN', 'MCP 调用不再获准', { exitCode: 3 })
-            // permitted 已重新核对身份管理开关和精确命令。直接 CLI 和调度不能继承这次委托。
-            viaTrustedMcp = trusted
-            delegated = trustedPlugin(routed.command, trusted)
-            if (delegated || (trusted && routed.command.name === 'help'))
-              setIdentity({ ...currentIdentity(), trustedPluginCommand: routed.command.name })
-          }
-        }
-        if (identityAdmin(routed.command.name) && !viaTrustedMcp && (principal.kind !== 'owner' || bearer.source !== 'file'))
-          throw new AstraError('FORBIDDEN', '身份管理需要本机 owner 或单独授权的可信 MCP 服务', { exitCode: 3 })
-        if (routed.command.provider && !delegated && (principal.kind !== 'owner' || bearer.source !== 'file')) {
-          const grants = await allowedPatterns(auth, principal)
-          const bot = principal.kind === 'bot' && botQuery(routed.command.name, grants)
-          if (
-            (principal.kind !== 'service' && !bot) ||
-            !routed.command.provider.serviceRead ||
-            !matchesIntent(routed.command, grants) ||
-            Object.keys(parsed.values).some(k=>writeOptions.has(k) && parsed.values[k] !== undefined && parsed.values[k] !== false) ||
-            !grants.includes(scope)
-          )
-            throw new AstraError('FORBIDDEN', '插件需要服务审批和精确的命令授权', { exitCode: 3 })
-        }
-        const alwaysOpen = new Set(['help', 'version', 'auth.whoami', 'auth.status'])
-        // 内部 worker：只能由 spawnWorker 拉起，且 runWorker 内部会按 owner 再校验一次任务归属
-        const internal = scope.endsWith('._worker')
-        if (!alwaysOpen.has(scope) && !internal) {
-          const verdict = await authorize(auth, principal, scope)
-          if (!verdict.allowed) {
-            const patterns = await allowedPatterns(auth, principal)
-            recordAudit({ action: 'auth.denied', summary: `主体「${principal.name}」尝试 ${routed.command.name}`, ok: false })
-            throw new AstraError('FORBIDDEN', `主体「${principal.name}」无权执行：${routed.command.name}`, {
-              exitCode: 2,
-              hint: `已授权 ${patterns.length} 条 scope；查看：astra auth principal roles ${principal.name}`,
-            })
-          }
+        if (via === 'schedule') {
+          const { acceptSchedule } = await import('./core/schedule.ts')
+          completeSchedule = await acceptSchedule(process.env.ASTRA_SCHEDULE_RUN)
+          delete process.env.ASTRA_SCHEDULE_RUN
         }
       } finally {
         await auth.conn.close()
       }
     }
-    if (routed.command.localOnly && (currentIdentity().kind !== 'owner' || currentIdentity().source !== 'file')) {
-      throw new AstraError('FORBIDDEN', '此命令仅允许本机 owner 执行', { exitCode: 2 })
-    }
     const result = await routed.command.run({ ...parsed, signal: controller.signal })
     await completeSchedule?.('ok')
     // 敏感读与批量操作留痕：只记命令与参数摘要，不记凭据（令牌已从环境删除）
-    if (SENSITIVE_AUDIT.has(scopeOf(routed.command.name))) {
+    const action = command.name.replaceAll(' ', '.')
+    if (SENSITIVE_AUDIT.has(action)) {
       const args = routed.rest.join(' ').slice(0, 120)
-      recordAudit({ action: `${scopeOf(routed.command.name)}.read`, summary: args || '(无参数)', ok: true })
+      recordAudit({ action: `${action}.read`, summary: args || '(无参数)', ok: true })
     }
     // `--table`：只影响**显示**，不改返回结构 —— 脚本拿到的 JSON 一模一样。
     // 命令没提供 table 视图时退回 JSON，不让这个开关变得危险。

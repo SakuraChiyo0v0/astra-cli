@@ -14,7 +14,7 @@
 
 # Astra CLI
 
-Astra 把你看过的视频、收藏的仓库和本地媒体库接到同一套命令行里。你可以在终端直接查，也可以让 AI 助手通过 MCP 使用你授权的命令。
+Astra 把你看过的视频、收藏的仓库和本地媒体库接到同一套命令行里。你可以在终端直接查，也可以让 AI 助手在自己的配对设备上通过 MCP 使用相同的命令。
 
 **只拿到一个 BV 号，想知道点开会看到什么？** 装好 `bili` 插件后，查一次公开信息就够了。无需登录，不下载视频。
 
@@ -34,18 +34,18 @@ astra bili info BV1GJ411x7h7
 
 ## 从哪里开始
 
-**[Astra CLI 2.6.2](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.6.2)** 支持在升级时保留中断的音乐订阅任务。`lib scan` 每轮照常检查变化，未变文件的 `last_seen` 至少间隔 6 小时才刷新。查看最近一次巡检时间请以 `scan` 事件为准。
+**[Astra CLI 2.7.0](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.7.0)** 面向个人使用。配对后，所有公开业务和管理命令都能通过 MCP 使用，插件启用后自动可见。
 
-个人设备仍可按需设为 MCP 所有者。升级后原有授权保持不变。
+**升级须知**　旧服务令牌不会自动获得所有者权限。请在本机用 `astra mcp devices` 核对设备，再按[迁移说明](docs/MCP.md#从旧版迁移)沿用自己的令牌。旧 Bot 和多用户授权已停用。
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |
 | 自己在本机用 | `astra plugin trust` 查看当前模式。看过[官方来源的信任范围](docs/plugins.md#个人使用)后，可选 `astra plugin trust official` |
-| 自己的设备使用全部命令 | [开启所有者权限](docs/MCP.md#个人设备全开)。已有服务运行 `astra plugin access laptop owner --dry-run`，新设备运行 `astra mcp pair laptop owner --dry-run` |
-| 只共享某一项查询 | [配对一台设备](docs/MCP.md#首次配对)。例如只共享已批准的游玩摘要，运行 `astra mcp pair laptop personal --only vrcx.session` |
-| 查助手为什么看不到某条命令 | `astra plugin access desktop --only vrcx.session`。把 `desktop` 换成助手的服务名，参考[按用途授权](docs/MCP.md#按用途授权) |
+| 接入自己的设备 | 先执行 `astra mcp pair laptop`，核对后加 `--yes`。见[首次配对](docs/MCP.md#首次配对) |
+| 断开设备 | `astra mcp unpair laptop --yes` 只撤销这一台的配对令牌 |
+| 查助手为什么看不到命令 | 核对 `version` 和 `plugin doctor`，再用 `astra_help` 查完整命令名。见[核对与断开](docs/MCP.md#核对与断开) |
 | 写一个插件，马上试一试 | 在[插件源码仓](https://github.com/SakuraChiyo0v0/astra-plugins)安装依赖后执行 `npm run dev -- vrcx session`。使用模拟记录，不连接个人数据库 |
-| 让新插件可供助手调用 | 所有者设备在插件启用后即可使用。要给其他设备单独共享查询，可在插件仓运行 `npm run plugin:new -- fieldnote --assistant public`，[在清单声明用途](docs/plugins.md#由插件声明助手用途) |
+| 让新插件可供助手调用 | 在同一实例安装并启用插件，已配对设备即可使用 |
 
 需要 **Node.js 24 或更高版本**。从[发行页](https://github.com/SakuraChiyo0v0/astra-cli/releases)下载发行文件，按[安装指南](docs/release-assets.md)核验签名、预览并确认安装。程序目录和存放账号、数据的状态目录要分开。
 
@@ -135,14 +135,14 @@ node "$entry" bili info BV1GJ411x7h7
 
 ## 让 AI 助手来查
 
-平时直接运行 CLI，无需常驻进程。需要远程调用时，启动独立的 MCP 服务，按[接入指南](docs/MCP.md)配置 HTTPS、服务身份和命令权限。客户端只需认识两个工具。
+平时直接运行 CLI，无需常驻进程。需要远程调用时，启动独立的 MCP 服务，按[接入指南](docs/MCP.md)配置 HTTPS 和个人设备令牌。客户端只需认识两个工具。
 
 | 工具 | 示例输入 |
 | --- | --- |
 | `astra_help` 发现可用命令 | `{"query":"bili history search"}` |
 | `astra_run` 执行查询 | `{"command":"bili history search","args":["摄影","--limit","5"]}` |
 
-只读接入时，在安装或更新插件时加 `--service-read allow` 批准查询。服务端名单启用 `@paired` 后，本机用 `mcp pair` 选择命令并为每台设备生成独立令牌。以后用 `plugin access` 调整权限，断开设备用 `mcp pair <设备名> off`。本机所有者令牌留在本机。
+每台设备有独立的令牌。持有人能以所有者身份写入、删除和管理实例。请只配对自己的设备，并把本机所有者令牌留在本机。
 
 ### 输出约定
 
@@ -158,7 +158,7 @@ SDK 1.4 支持[逐表审批数据库读取权限](docs/plugins.md)。在连接 S
 
 SDK 1.3 支持[跨插件调用与独立状态](docs/plugins.md)。[音乐收藏同步](https://github.com/SakuraChiyo0v0/astra-plugins/blob/main/docs/bili-music-sync.md)可从正式源单独安装。
 
-Astra 2.6.2 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
+Astra 2.7.0 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
 
 | 组件 | 负责什么 |
 | --- | --- |

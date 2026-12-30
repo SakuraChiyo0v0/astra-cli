@@ -5,7 +5,6 @@ import path from 'node:path'
 import { z } from 'zod'
 import semver from 'semver'
 import { AstraError } from '../errors.ts'
-import { writeOptions } from './readonly.ts'
 
 export const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
 export function integrity(message: string): never {
@@ -92,6 +91,8 @@ export type Descriptors = z.infer<typeof domainCommandsSchema>
 // 声明只分类自己已有的普通命令，不提供数据库、账号、后台执行或跨插件调用能力。
 const privateField = /(^|-)(login|logout|auth|token|cookie|password|secret|api-key|worker)(-|$)/
 function validateAssistant(manifest: Manifest, cmds: Descriptors) {
+  // 仅校验旧签名包的清单格式。历史声明不参与命令发现或执行。
+  const writeOptions = new Set(['download','out','notify','force','apply','save','upload','sync'])
   const spec = manifest.assistant
   if (!spec) return
   const min = semver.minVersion(manifest.requires.astra)

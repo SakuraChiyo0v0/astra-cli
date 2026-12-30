@@ -44,39 +44,39 @@ function run(args, fail = false, extra = {}) {
 
 let client
 let started = false
-async function testReport(token, expected, grants) {
+async function testReport(token, expected, actor, account) {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
   const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
   const { tools } = await import('../src/mcp.ts')
-  const { permitted } = await import('../src/core/mcp-policy.ts')
+  const { callable } = await import('../src/core/mcp-policy.ts')
   const { setPinnedEntry } = await import('../src/core/entry.ts')
   for (const key of Object.keys(process.env)) if (/^(ASTRA_|PG)/i.test(key)) delete process.env[key]
   process.env.ASTRA_HOME = home
   process.env.ASTRA_DB_URL = env.ASTRA_DB_URL
+  process.env.ASTRA_MCP_PRINCIPAL = 'reports'
   const {version,commands} = run(['help'])
   const url = pathToFileURL(join(dirname(bin),'releases',version,'astra.mjs'))
   const {route} = await import(url.href)
   setPinnedEntry(url.href)
   const all = await Promise.all(commands.map(async c=>(await route(c.command.split(' '))).command))
-  const pool = permitted(all,grants)
-  assert.deepEqual(pool.map(c=>c.name),['vrcx session'])
-  const server = tools(version,pool,route,token)
+  assert.deepEqual(all.filter(callable).map(c=>c.name),commands.map(c=>c.command).filter(n=>n!=='mcp serve'))
+  const server = tools(version,all,route,token,actor)
   const reader = new Client({name:'report-test',version:'1'})
   const [a,b] = InMemoryTransport.createLinkedPair()
   await server.connect(b)
   await reader.connect(a)
   try {
     const help = await reader.callTool({name:'astra_help',arguments:{query:'vrcx session'}})
-    assert.doesNotMatch(JSON.stringify(help.content),/--owner|--gap/)
+    assert.deepEqual(JSON.parse(help.content[0].text),commands.find(c=>c.command==='vrcx session'))
     const call = async (command,args=[]) => JSON.parse((await reader.callTool({
       name:'astra_run',arguments:{command,args},
     })).content[0].text)
     assert.deepEqual((await call('vrcx session')).data,expected)
-    assert.ok((await call('vrcx session',['--owner','usr_other'])).error)
-    assert.ok((await call('vrcx friend',['name'])).error)
-    const revoke = ['plugin','access','reports','off']
-    run([...revoke,'--accept-plan',run([...revoke,'--dry-run']).planDigest])
-    assert.equal((await call('vrcx session')).error?.code,'FORBIDDEN')
+    assert.deepEqual((await call('vrcx session',['--owner',account])).data,expected)
+    assert.equal((await call('vrcx session',['--gap','4'])).data.visits,1)
+    assert.equal((await call('vrcx visits',['--limit','1'])).data.length,1)
+    assert.equal((await call('vrcx visits',['--limit','101'])).error.code,'INVALID_INPUT')
+    assert.equal((await call('vrcx freshness')).data.visits.events,3)
   } finally {
     await reader.close()
     await server.close()
@@ -119,7 +119,7 @@ try {
     await client.query('insert into vrcx_sakura_dataset.records values ($1,$2) on conflict(key_sha256) do update set revision=excluded.revision',[digest,n])
   }
   run(['auth','owner-token'])
-  const install = ['plugin','install','vrcx',...(signed ? ['--offline',index,'--service-read','allow'] : [])]
+  const install = ['plugin','install','vrcx',...(signed ? ['--offline',index] : [])]
   const plan = run([...install,'--dry-run'])
   const expected = ['vrcx freshness','vrcx friend','vrcx session','vrcx visits']
   if (!signed) expected.push('vrcx monthly','vrcx social')
@@ -154,33 +154,16 @@ try {
   }
   let service
   if (signed) {
-    const access=['plugin','access','reports','personal','--only','vrcx.session']
-    const pair=['mcp','pair',...access.slice(2)]
-    const preview=run([...pair,'--dry-run'])
-    assert.deepEqual(preview.grants,['vrcx.session'])
-    assert.equal(run([...access,'--accept-plan',preview.planDigest],true).code,'PLUGIN_STATE_CHANGED')
-    const device=run([...pair,'--accept-plan',preview.planDigest])
-    assert.equal(device.pairing.state,'active')
+    const pair=['mcp','pair','reports']
+    assert.equal(run(pair).applied,false)
+    const device=run([...pair,'--yes'])
+    assert.ok(device.paired)
     assert.equal(dirname(device.tokenFile),home)
     service={ASTRA_TOKEN:readFileSync(device.tokenFile,'utf8').trim()}
-    assert.ok(!JSON.stringify(device).includes(service.ASTRA_TOKEN))
-    assert.ok(service.ASTRA_TOKEN)
-    assert.deepEqual(run(['vrcx','session'],false,service),query('session'))
-    const revokeShare = ['plugin','update','vrcx','--offline',index,'--service-read','deny']
-    const revoked = run([...revokeShare,'--dry-run'])
-    assert.deepEqual(revoked.revokedReads,['vrcx'])
-    run([...revokeShare,'--accept-plan',revoked.planDigest])
+    assert.ok(service.ASTRA_TOKEN && !JSON.stringify(device).includes(service.ASTRA_TOKEN))
     assert.equal(run(['vrcx','session'],true,service).code,'FORBIDDEN')
-    assert.equal(query('session').status,'recorded')
-    const restore = ['plugin','update','vrcx','--offline',index,'--service-read','allow']
-    const approval = run([...restore,'--dry-run'])
-    assert.equal(approval.needsApproval.length,1)
-    run([...restore,'--accept-plan',approval.planDigest])
-    assert.deepEqual(run(['vrcx','session'],false,service),query('session'))
-    for (const args of [['session','--owner',account],['session','--gap','4'],['visits'],['friend','A'],['freshness']])
-      assert.equal(run(['vrcx',...args],true,service).code,'FORBIDDEN')
-    await testReport(service.ASTRA_TOKEN,query('session'),preview.grants)
-    run([...access,'--accept-plan',run([...access,'--dry-run']).planDigest])
+    const {rows:[actor]} = await client.query('select principal_id id, token_id "tokenId" from astra_mcp_device where token_id=$1',[device.tokenId])
+    await testReport(service.ASTRA_TOKEN,query('session'),actor,account)
   }
   assert.deepEqual(query('visits','--limit','1'),[{world:'Station',start:'2026-01-02T00:10:00.000+08:00',end:'2026-01-02T00:11:00.000+08:00',ms:60000}])
   const name = "O'Neil"
@@ -196,7 +179,7 @@ try {
   assert.equal(run(['vrcx','friend',name,'--limit','1'],true).code,'INVALID_INPUT')
   assert.equal(query('friend','usr_friend').length,1)
   await event(7,table,{...world('2025-12-01T13:55:00Z',1),owner_id:'usr_other'})
-  if (service) assert.equal(run(['vrcx','session'],true,service).code,'INVALID_INPUT')
+  if (service) assert.equal(run(['vrcx','session'],true,service).code,'FORBIDDEN')
   for (const cmd of ['session','visits','freshness']) assert.equal(run(['vrcx',cmd],true).code,'INVALID_INPUT')
   assert.equal(query('session','--owner',account).visits,3)
   assert.equal(run(['vrcx','visits','--limit','101'],true).code,'INVALID_INPUT')
@@ -216,9 +199,8 @@ try {
   run([...enable,'--accept-plan',preview.planDigest])
   if (service) assert.equal(run(['vrcx','session'],true,service).code,'FORBIDDEN')
   if (service) {
-    const off=['mcp','pair','reports','off']
-    const revoked=run([...off,'--accept-plan',run([...off,'--dry-run']).planDigest])
-    assert.equal(revoked.pairing.state,'revoked')
+    const revoked=run(['mcp','unpair','reports','--yes'])
+    assert.equal(revoked.paired,false)
     assert.equal(run(['auth','whoami'],true,service).code,'AUTH_INVALID_TOKEN')
   }
   run(['plugin','remove','vrcx'])

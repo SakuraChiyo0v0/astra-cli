@@ -25,12 +25,9 @@ export async function workspace(action: string, ctx: CommandContext) {
     throw invalidInput('请在可信的 astra-plugins 源码仓根目录运行，并确认已安装开发依赖')
   }
   const fixture = ctx.values.fixture
-  const assistant = ctx.values.assistant
-  if (assistant !== undefined && !['public', 'personal', 'execute'].includes(String(assistant)))
-    throw invalidInput('--assistant 只接受 public、personal 或 execute')
   const argv =
     action === 'new'
-      ? [id, ...(typeof assistant === 'string' ? ['--assistant', assistant] : [])]
+      ? [id]
       : [action === 'dev' ? 'run' : 'test', id, ...(typeof fixture === 'string' ? ['--fixture', fixture] : []), ...args]
   const env = Object.fromEntries(['SystemRoot', 'PATH', 'TMP', 'TEMP', 'TMPDIR'].map((k) => [k, process.env[k]]))
   const result = await promisify(execFile)(process.execPath, [script, ...argv], {

@@ -338,7 +338,7 @@ function profile(name) {
   const home = join(root, name)
   mkdirSync(home)
   const run = launcher(home)
-  const owner = run(['auth', 'owner-token'])
+  run(['auth', 'owner-token'])
   try {
     const version = run(['version']).version
     if (report.version === null) report.version = version
@@ -389,7 +389,7 @@ function profile(name) {
     for (const pin of pins) {
       assert.ok(pin.active && pin.enabled && !pin.issue, name + ' 插件未激活 ' + pin.id)
       assert.equal(Boolean(pin.signedAtSequence), signed)
-      assert.ok(!pin.serviceRead, '服务读取不应自动授权')
+      assert.ok(!('serviceRead' in pin), '旧共享选项不再生效')
     }
     assert.ok(run(['plugin', 'doctor']).healthy, name + ' 插件诊断失败')
     const menu = run(['help'], { reads: name === 'full' ? ids : undefined })
@@ -442,8 +442,10 @@ function profile(name) {
       ...observations,
     })
   } finally {
-    run(['auth', 'token', 'revoke', owner.id])
-    run(['auth', 'whoami'], { error: 'AUTH_INVALID_TOKEN' })
+    const previous = readFileSync(join(home,'token'),'utf8').trim()
+    run(['auth','owner-token','--rotate'])
+    run(['auth','whoami'],{extra:{ASTRA_TOKEN:previous},error:'AUTH_INVALID_TOKEN'})
+    run(['auth','whoami'])
   }
 }
 

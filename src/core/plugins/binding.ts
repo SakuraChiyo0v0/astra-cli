@@ -1,12 +1,11 @@
 import { isDeepStrictEqual } from 'node:util'
-import { trustedEligible } from './access.ts'
-import { trustedMode, authorize, resolveToken, scopeOf, allowedPatterns } from '../auth.ts'
+import { isOwner, resolveToken } from '../auth.ts'
 import { openDatabase } from '../db/index.ts'
 import { currentIdentity, currentToken } from '../identity.ts'
 import { AstraError } from '../errors.ts'
 import { instanceId, requireExecutionNode } from '../paths.ts'
 import type { JobView } from '../jobs.ts'
-import { snapshot, snapshotAt, serviceKey, serviceCommands } from './state.ts'
+import { snapshot, snapshotAt } from './state.ts'
 import { checkPin } from './registry.ts'
 import { resolveBundle, type Bundle } from './loader.ts'
 import { biliView, forbidden } from './bili-session.ts'
@@ -40,20 +39,7 @@ export type JobBinding = ReturnType<typeof binding>
 export async function checkAccess(bundle: Bundle, command: string, job?: JobBinding) {
   const token = currentToken()
   const who = currentIdentity()
-  if (!token || !who.tokenId) forbidden()
-  const delegated = who.kind === 'service' && who.trustedPluginCommand === command && !job
-  if (who.kind === 'service') {
-    const live = snapshot()
-    if (
-      live.generation !== bundle.base.generation ||
-      (delegated
-        ? !trustedEligible(command, bundle.pin) || bundle.pin.id !== command.split(' ')[0]
-        : !live.body.biliService ||
-          live.body.biliService !== serviceKey(live.body.packages) ||
-          !serviceCommands.includes(command))
-    )
-      forbidden()
-  } else if (who.kind !== 'owner' || who.source !== 'file') forbidden()
+  if (!token || !who.tokenId || !isOwner(who) || who.source !== 'file') forbidden()
   for (const pin of bundle.pins) checkPin(pin, bundle.version)
   // 首次鉴权已记录 last_used_at。事务内的撤权复核保持只读，避免 SQLite 二次争抢写锁。
   const db = await openDatabase()
@@ -67,12 +53,6 @@ export async function checkAccess(bundle: Bundle, command: string, job?: JobBind
       hit.tokenId !== who.tokenId
     )
       forbidden()
-    const scope = scopeOf(command)
-    if (!(await authorize(db, hit.principal, scope)).allowed) forbidden()
-    if (who.kind === 'service') {
-      const grants = await allowedPatterns(db, hit.principal)
-      if (!grants.includes(scope) || (delegated && !trustedMode(grants))) forbidden()
-    }
   } finally {
     await db.conn.close()
   }

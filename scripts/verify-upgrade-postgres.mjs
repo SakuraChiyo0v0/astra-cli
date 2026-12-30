@@ -297,7 +297,7 @@ async function migration() {
   const start = inspect(next).migration
   assert.equal(start.active, 0)
   assert.equal(start.incompatibleJobs, 0)
-  const options = ['--service-read', 'allow']
+  const options = []
   const preview = dry(options)
   assert.equal(preview.enabledSchedules, 9)
   assert.equal(preview.retained, 19)

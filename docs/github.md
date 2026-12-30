@@ -2,7 +2,7 @@
 
 默认使用官方 GitHub CLI，先用 `gh auth status` 核对账号。只有 Astra owner 可调用本机 gh。将公开用户名写入 `<ASTRA_HOME>/github-public-user` 后，改用匿名公开接口，不读取 gh 凭据。两种模式按访问方式和 GitHub 用户 ID 分库内记录，每条命令联网核对身份。公开模式受匿名请求额度限制，无法读取 Dependabot。
 
-MCP 服务主体需要精确的 `github.library`、`github.discover`、`github.monitor` 授权，只能使用公开模式。设备推荐强制预览，依赖 owner 已同步的快照。设备不能发送通知、写推荐历史或管理订阅。
+配对设备使用宿主的 GitHub 访问配置。查询和写入的范围取决于宿主当前使用的公开模式或 `gh` 登录状态。需要预览时显式传入 `--preview`。
 
 ## 收藏与发现
 
@@ -21,7 +21,7 @@ astra github discover history
 
 ## GitHub 收藏列表
 
-仅本机 owner 使用已登录的 gh。公开模式、MCP 设备和机器人都不能使用这两个命令。
+这两个命令要求宿主已登录 `gh`。公开模式不支持收藏管理。已配对设备与本机所有者执行相同的检查。
 
 ```sh
 astra github library lists --table

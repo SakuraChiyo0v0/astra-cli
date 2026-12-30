@@ -18,21 +18,6 @@ import { currentIdentity } from '../identity.ts'
 import type { Database } from './index.ts'
 import { loadAllDomains } from '../domains-runtime.ts'
 
-/**
- * 资产可见性（M4）。
- *
- * owner（本机 / 不带令牌）看全部；受限主体只看 `owner=自己` 或 `visibility='public'` 的资产。
- * 返回空 SQL 片段表示不限制，调用方直接拼进 where。
- */
-function assetScope(alias = 'a'): { sql: string; params: unknown[] } {
-  const identity = currentIdentity()
-  if (identity.kind === 'owner') return { sql: '', params: [] }
-  if (identity.kind === 'service' && identity.readOwnerAssets) {
-    return { sql: ` and (${alias}.owner in (?, 'owner') or ${alias}.visibility = 'public')`, params: [identity.name] }
-  }
-  return { sql: ` and (${alias}.owner = ? or ${alias}.visibility = 'public')`, params: [identity.name] }
-}
-
 /** 读文件前 1MB 算 sha1。比全量 sha256 快两个数量级，用于「这俩是不是同一个文件」。 */
 export async function quickHash(file: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -1082,7 +1067,6 @@ export async function findAssets(db: Database, keyword: string, limit = 20): Pro
   // 也搜 rel_path：认领来的文件标题常常只是 `01`、`138993133_p0` 这种文件名，
   // 光搜 assets 会一个都搜不到。路径是「它在哪」，标题是「它是什么」，两个都要能搜，
   // 但**不要把路径塞进 title** —— 那就成了同一事实存两份，早晚不一致。
-  const scope = assetScope('a')
   const normalize = path.sep === '\\' && storedPath(keyword).includes('/')
   const field = normalize ? "replace(f.rel_path, ?, '/')" : 'f.rel_path'
   const pathParams = normalize ? [path.sep, storedPath(like)] : [like]
@@ -1096,11 +1080,11 @@ export async function findAssets(db: Database, keyword: string, limit = 20): Pro
           select 1 from files f join roots r on r.id = f.root_id
            where f.asset_id = a.id
              and (${field} like ? or r.label like ? or r.abs_path like ?)
-        ))${scope.sql}
+        ))
         and not (exists (select 1 from files h where h.asset_id=a.id and h.state in ('deleted','trashed','superseded','temporary'))
              and not exists (select 1 from files p where p.asset_id=a.id and p.state='present'))
      order by a.title limit ?`,
-    [like, like, like, like, ...pathParams, like, like, ...scope.params, limit],
+    [like, like, like, like, ...pathParams, like, like, limit],
   )
   return rows.map(row => row.rel_path ? { ...row, rel_path: storedPath(row.rel_path) } : row)
 }
@@ -1125,12 +1109,11 @@ export async function whereAsset(
   id: string,
   options: { repair?: boolean } = {},
 ): Promise<FileRow[]> {
-  const scope = assetScope('a')
   const rows = await db.conn.query<Omit<FileRow, 'abs_path'>>(
     `select f.id, f.rel_path, f.size, f.state, f.last_seen, r.label as root_label, r.abs_path as root_path, r.archived_at as root_archived_at
      from files f join roots r on r.id = f.root_id join assets a on a.id = f.asset_id
-     where f.asset_id = ?${scope.sql} order by f.state, f.rel_path`,
-    [id, ...scope.params],
+     where f.asset_id = ? order by f.state, f.rel_path`,
+    [id],
   )
   const withAbs = rows.map((r) => ({ ...r, rel_path: storedPath(r.rel_path), abs_path: path.join(r.root_path, r.rel_path) }))
 
@@ -1183,8 +1166,8 @@ export async function whereAsset(
        from files f join roots r on r.id=f.root_id join assets a on a.id=f.asset_id
        join files oldf on oldf.id=? and oldf.hash=f.hash and oldf.state in ('missing','linked')
        join assets olda on olda.id=oldf.asset_id and olda.owner=a.owner and olda.visibility=a.visibility
-       where r.archived_at is null and olda.id=? and f.id=? and a.id=? and f.hash=? and f.state='present'${scope.sql}`,
-      [e.file_id, id, link.targetFile, link.targetAsset, link.hash, ...scope.params],
+       where r.archived_at is null and olda.id=? and f.id=? and a.id=? and f.hash=? and f.state='present'`,
+      [e.file_id, id, link.targetFile, link.targetAsset, link.hash],
     )
     if (!target || withAbs.some(f => f.id === target.id)) continue
     const abs_path = path.join(target.root_path, target.rel_path)
@@ -1201,8 +1184,7 @@ export async function whereAsset(
 }
 
 export async function assetEvents(db: Database, id: string, limit = 30): Promise<Record<string, unknown>[]> {
-  const scope = assetScope('a')
-  const visible = await db.conn.query(`select a.id from assets a where a.id = ?${scope.sql}`, [id, ...scope.params])
+  const visible = await db.conn.query(`select a.id from assets a where a.id = ?`, [id])
   if (visible.length === 0) return []
   return db.conn.query(
     `select at, kind, detail from events where asset_id = ? order by at desc limit ?`,
@@ -1226,33 +1208,26 @@ export interface Stats {
 }
 
 export async function stats(db: Database): Promise<Stats> {
-  // 统计也必须走同一条可见性规则（M4）：否则受限主体能从总数/平台分布推断出私有资产存在
-  const scope = assetScope('a')
-  // 一律带别名 join：可见性片段引用 a.owner / a.visibility，不 join 就拼不出来
   const assetFrom = 'assets a'
   const fileFrom = 'files f join assets a on a.id = f.asset_id'
-  const where = ` where 1=1${scope.sql}`
-  const params = scope.params
-
   const n = async (sql: string): Promise<number> =>
-    Number((await db.conn.query<{ n: number | string }>(sql, params))[0]?.n ?? 0)
+    Number((await db.conn.query<{ n: number | string }>(sql))[0]?.n ?? 0)
 
   const platformRows = await db.conn.query<{ platform: string; n: number | string }>(
-    `select platform, count(*) as n from ${assetFrom}${where} group by platform`,
-    params,
+    `select platform, count(*) as n from ${assetFrom} group by platform`,
   )
   return {
-    assets: await n(`select count(*) as n from ${assetFrom}${where}`),
-    files: await n(`select count(*) as n from ${fileFrom}${where}`),
-    present: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'present'`),
-    missing: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'missing'`),
-    linked: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'linked'`),
-    deleted: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'deleted'`),
-    trashed: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'trashed'`),
-    superseded: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'superseded'`),
-    temporary: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'temporary'`),
-    restorePending: await n(`select count(*) as n from ${fileFrom}${where} and f.state = 'restore_pending'`),
-    totalBytes: await n(`select coalesce(sum(f.size), 0) as n from ${fileFrom}${where}`),
+    assets: await n(`select count(*) as n from ${assetFrom}`),
+    files: await n(`select count(*) as n from ${fileFrom}`),
+    present: await n(`select count(*) as n from ${fileFrom} where f.state = 'present'`),
+    missing: await n(`select count(*) as n from ${fileFrom} where f.state = 'missing'`),
+    linked: await n(`select count(*) as n from ${fileFrom} where f.state = 'linked'`),
+    deleted: await n(`select count(*) as n from ${fileFrom} where f.state = 'deleted'`),
+    trashed: await n(`select count(*) as n from ${fileFrom} where f.state = 'trashed'`),
+    superseded: await n(`select count(*) as n from ${fileFrom} where f.state = 'superseded'`),
+    temporary: await n(`select count(*) as n from ${fileFrom} where f.state = 'temporary'`),
+    restorePending: await n(`select count(*) as n from ${fileFrom} where f.state = 'restore_pending'`),
+    totalBytes: await n(`select coalesce(sum(f.size), 0) as n from ${fileFrom}`),
     byPlatform: Object.fromEntries(platformRows.map((r) => [r.platform, Number(r.n)])),
   }
 }

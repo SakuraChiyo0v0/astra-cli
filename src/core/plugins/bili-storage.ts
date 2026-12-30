@@ -71,7 +71,6 @@ function archiveNumber(value: unknown): number {
 export function historyService(
   command: string,
   owner: boolean,
-  canRead: boolean,
   check: () => Promise<void>,
 ): WatchArchive {
   const initial = biliView()
@@ -79,7 +78,7 @@ export function historyService(
     action: 'sync' | 'stats' | 'search',
     work: (c: Conn, uid: string) => Promise<T>,
   ): Promise<T> {
-    if (command !== 'bili history ' + action || (!owner && (action === 'sync' || !canRead))) forbidden()
+    if (command !== 'bili history ' + action || !owner) forbidden()
     await check()
     if (!initial?.uid) throw new AstraError('NOT_LOGGED_IN', '需要有账号标识的 B 站会话')
     const uid = initial.uid

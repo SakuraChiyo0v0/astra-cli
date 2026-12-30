@@ -122,6 +122,7 @@ export async function verifyRestore(dir: string) {
 const keepLive = new Set([
   'astra_principal',
   'astra_token',
+  'astra_mcp_device',
   'astra_mcp_pair',
   'astra_role',
   'astra_grant',

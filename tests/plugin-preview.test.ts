@@ -132,7 +132,7 @@ function setup() {
 }
 const active = () => pluginCommands(snapshot(), host)
 
-test('个人模式只免除正式原生域的重复确认，兼容更新重签共享绑定，撤回后不恢复', async t => {
+test('正式插件更新后个人设备直接可见，无需二次共享', async t => {
   const {tmp,offline,use,run}=setup()
   t.after(()=>rmSync(tmp,{recursive:true,force:true}))
   async function weather(version:string) {
@@ -159,26 +159,18 @@ test('个人模式只免除正式原生域的重复确认，兼容更新重签�
   await assert.rejects(run('install','weather@1.0.0',{offline}),{code:'PLUGIN_APPROVAL_REQUIRED'})
   await run('trust','official')
   await run('install','weather@1.0.0',{offline})
-  assert.equal(active()[0]?.provider?.serviceRead,false)
-  const opts={offline,'service-read':'allow'}
-  await assert.rejects(run('update','weather@1.0.0',opts),{code:'PLUGIN_APPROVAL_REQUIRED'})
-  const plan=await run('update','weather@1.0.0',{...opts,'dry-run':true})
-  assert.ok('planDigest' in plan)
-  await run('update','weather@1.0.0',{...opts,'accept-plan':plan.planDigest})
-  const grant=snapshot().body.serviceApprovals?.weather
-  assert.ok(grant)
-  await run('update','weather@1.1.0',{offline})
-  assert.notEqual(snapshot().body.serviceApprovals?.weather,grant)
-  assert.equal(active()[0]?.provider?.serviceRead,true)
-  const incompatible=await run('update','weather@1.3.0',{offline,'dry-run':true})
-  assert.ok('revokedReads' in incompatible)
-  assert.deepEqual(incompatible.revokedReads,['weather'])
-  assert.match(incompatible.needsApproval.join(' '),/停止.*共享/)
-  await assert.rejects(run('update','weather@1.3.0',{offline}),{code:'PLUGIN_APPROVAL_REQUIRED'})
-  assert.equal(active()[0]?.provider?.serviceRead,true)
-  await run('update','weather@1.1.0',{offline,'service-read':'deny'})
-  await run('update','weather@1.2.0',{offline})
-  assert.equal(active()[0]?.provider?.serviceRead,false)
+  const { callable } = await import('../src/core/mcp-policy.ts')
+  for (const version of ['1.0.0','1.1.0','1.2.0','1.3.0']) {
+    if (version === '1.3.0') {
+      const plan=await run('update','weather@1.3.0',{offline,'dry-run':true})
+      assert.ok('planDigest' in plan && plan.needsApproval.some(x=>x.includes('原生域')))
+      await assert.rejects(run('update','weather@1.3.0',{offline}),{code:'PLUGIN_APPROVAL_REQUIRED'})
+      await run('update','weather@1.3.0',{offline,'accept-plan':plan.planDigest})
+    } else if (version !== '1.0.0') await run('update','weather@'+version,{offline})
+    assert.equal(active().filter(callable)[0]?.name,'weather')
+    assert.equal(snapshot().body.serviceApprovals,undefined)
+  }
+  assert.equal(active()[0]?.summary,'changed')
   await run('trust','strict')
   assert.equal(snapshot().body.serviceApprovals?.weather,undefined)
 })

@@ -35,13 +35,11 @@ export interface Command {
   minArgs?: number
   maxArgs?: number
   hidden?: boolean
-  /** 仅本机 owner。MCP 即使有通配授权也不能调用。 */
+  /** 需要实例文件里的所有者令牌（含已配对设备发起的调用）。 */
   localOnly?: boolean
   /** 仅由宿主生成，不能从 commands.json 声明。 */
   provider?: {
-    pluginId: string; generation: number; digest: string; serviceRead: boolean
-    trustedEligible?: boolean; summaryOnly?: boolean
-    assistant?: 'public' | 'personal' | 'execute'
+    pluginId: string; generation: number; digest: string
   }
   run: (ctx: CommandContext) => Promise<CommandResult>
 }

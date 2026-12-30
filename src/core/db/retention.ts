@@ -1,7 +1,6 @@
 import { existsSync, lstatSync } from 'node:fs'
 import path from 'node:path'
 import { AstraError } from '../errors.ts'
-import { currentIdentity } from '../identity.ts'
 import { stateDb } from '../state.ts'
 import type { Database } from './index.ts'
 
@@ -37,7 +36,6 @@ export async function holds(ids: string[], db?: Database): Promise<Map<string,st
     }
     for (const id of active) if (!retained(out.get(id) ?? '')) out.delete(id)
   }
-  if (currentIdentity().kind !== 'owner') for (const key of out.keys()) out.set(key,'protected')
   return out
 }
 

@@ -144,7 +144,9 @@ async function cli(who, command, expected, token) {
   return r.data
 }
 function pgexec(exe, args) {
-  const r = spawnSync(exe, args, { cwd: root, env, windowsHide: true, encoding: 'utf8', timeout: 35000 })
+  const background = process.platform === 'win32' && exe === 'pg_ctl' && args.includes('start')
+  const r = spawnSync(exe, args, { cwd: root, env, windowsHide: true, encoding: 'utf8', timeout: 35000,
+    stdio: background ? 'ignore' : 'pipe' })
   if (r.status !== 0) throw new Error('临时 PostgreSQL 操作失败 ' + exe)
 }
 let client
@@ -257,20 +259,19 @@ async function exercise() {
       'INVALID_INPUT',
     )
   step('未探测其他容器的 PID，未改动任务，禁止定时触发手动确认命令')
-  await cli(a, 'auth principal add sample --kind service')
-  await cli(a, 'auth role add sample-role')
-  await cli(a, 'auth role grant sample-role schedule.*')
-  await cli(a, 'auth principal grant sample sample-role')
-  const user = (await cli(a, 'auth token create sample')).token
+  const device = await cli(a, 'mcp pair sample --yes')
+  const user = readFileSync(device.tokenFile,'utf8').trim()
   assert.ok(user)
-  await cli(a, ['schedule', 'add', 'service', '--every', '5m', '--cmd', 'version'], undefined, user)
+  await cli(a, ['schedule', 'add', 'service', '--every', '5m', '--cmd', 'version'], 'FORBIDDEN', user)
+  await cli(a, ['schedule', 'add', 'service', '--every', '5m', '--cmd', 'version'])
   await sql("update astra_schedule_bindings set principal_id='replaced' where name='service'")
-  await cli(a, 'schedule run service', 'SCHEDULE_BLOCKED', user)
-  await cli(a, 'schedule disable service', 'SCHEDULE_BLOCKED', user)
-  await cli(a, 'schedule remove service', 'SCHEDULE_BLOCKED', user)
+  await cli(a, 'schedule run service', 'SCHEDULE_BLOCKED')
+  for (const action of ['run','disable','remove']) await cli(a,'schedule '+action+' service','FORBIDDEN',user)
   assert.equal((await sql("select enabled from schedules where name='service'"))[0].enabled, 1)
   await cli(a, 'schedule disable service')
-  step('原主体变化后拒绝运行、移除和禁用原计划')
+  await cli(b, 'mcp unpair sample --yes')
+  await cli(a, 'auth whoami','AUTH_INVALID_TOKEN',user)
+  step('原主体变化后拒绝运行，设备令牌不能直接调用 CLI，两台主机共用撤销状态')
   configure(b)
   await cli(a, 'schedule run old', 'SCHEDULE_INSTANCE')
   await cli(b, 'schedule run old')

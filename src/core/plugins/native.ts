@@ -22,7 +22,6 @@ export async function nativeServices(
 ): Promise<NativeServices> {
   const identity = currentIdentity()
   const owner = identity.kind === 'owner' && identity.source === 'file'
-  const business = owner || (identity.kind === 'service' && identity.trustedPluginCommand === command && !job)
   const check = async () => {
     ctx.signal.throwIfAborted()
     await checkAccess(bundle, job?.command ?? command, job)
@@ -35,8 +34,8 @@ export async function nativeServices(
   }
   const created = new Set<string>()
   const observed = new Map<string, SubscriptionRow>()
-  const credentials = credentialServices(command, business, check)
-  const media = mediaServices(command, business, ctx.values.out, check)
+  const credentials = credentialServices(command, owner, check)
+  const media = mediaServices(command, owner, ctx.values.out, check)
   const signal = (requested?: AbortSignal) =>
     requested && requested !== ctx.signal ? AbortSignal.any([requested, ctx.signal]) : ctx.signal
   return {
@@ -49,8 +48,8 @@ export async function nativeServices(
     ...media,
     probe: (file, configured, local) => media.probe(file, configured, signal(local)),
     runFfmpeg: (configured, args, local, timeout) => media.runFfmpeg(configured, args, signal(local), timeout),
-    history: historyService(command, business, !!identity.readBiliHistory, check),
-    subscriptions: subscriptionService(command, business, check, observed, job ? ctx.positionals[0] : undefined),
+    history: historyService(command, owner, check),
+    subscriptions: subscriptionService(command, owner, check, observed, job ? ctx.positionals[0] : undefined),
     progress: (name, fields) => {
       if (!name.startsWith('bili.')) forbidden()
       progress(name, fields)
@@ -78,12 +77,12 @@ export async function nativeServices(
         return spawnWorker('bili', id, true)
       },
       async get(id, items) {
-        if (!business || job || (!owner && command !== 'bili job')) forbidden()
+        if (!owner || job) forbidden()
         await check()
         return getJob(id, items, 'bili')
       },
       async list(limit, active) {
-        if (!business || job || (!owner && command !== 'bili jobs')) forbidden()
+        if (!owner || job) forbidden()
         await check()
         return listJobs(limit, active, 'bili')
       },

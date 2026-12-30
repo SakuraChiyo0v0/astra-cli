@@ -137,7 +137,9 @@ async function until(work, accept, desc, limit = 30000) {
   throw new Error('超时 ' + desc)
 }
 function media(bin, args) {
-  const proc = spawnSync(bin, args, { cwd: root, env: basic, windowsHide: true, encoding: 'utf8', timeout: 30000 })
+  const background = process.platform === 'win32' && bin === 'pg_ctl' && args.includes('start')
+  const proc = spawnSync(bin, args, { cwd: root, env: basic, windowsHide: true, encoding: 'utf8', timeout: 30000,
+    stdio: background ? 'ignore' : 'pipe' })
   if (proc.status !== 0) throw new Error(bin + ' 需要可执行 ' + safe(proc.stderr))
   return proc.stdout
 }
@@ -399,33 +401,16 @@ async function mediaChecks() {
   assert.ok(dry)
   step('真实 FFmpeg 合并静音视频、分 P、音频独立落盘、标签、资产查询和 audio 预览')
 }
-async function serviceChecks() {
-  await cli('auth principal add fixture-reader --kind service')
-  await cli('auth role add fixture-scope')
-  await cli('auth principal grant fixture-reader fixture-scope')
-  await cli('auth role grant fixture-scope bili.* mcp.cli')
-  const { token } = await cli('auth token create fixture-reader', { secret: true })
+async function deviceChecks() {
+  const paired = await cli('mcp pair fixture-reader --yes')
+  assert.ok(paired.paired)
+  const token = readFileSync(paired.tokenFile,'utf8').trim()
+  assert.ok(token && !JSON.stringify(paired).includes(token))
   const env = { ASTRA_TOKEN: token }
-  const denied = (text) => cli(text, { env, error: 'FORBIDDEN' })
-  await denied('bili history stats')
-  await cli('auth role grant fixture-scope bili.history.stats bili.info')
-  await denied('bili history stats')
-  await plan('plugin install bili --service-read allow')
-  assert.equal((await cli('bili history stats', { env })).total, 1)
-  await denied('bili history search')
-  await denied('bili history sync')
-  await denied('bili fav mkdir blocked')
-  await denied('bili account')
-  await denied('bili _worker deadbeef')
-  await denied('plugin list')
-  await cli('bili info ' + bv, { env })
-  assert.equal(
-    history()
-      .filter((v) => v.name === 'view')
-      .at(-1).logged,
-    false,
-  )
-  step('服务默认关闭，逐命令精确授权，公开查询不带账号，通配符和 mcp.cli 不授予历史')
+  for (const text of ['bili history stats','bili history search','bili history sync','bili fav mkdir blocked',
+    'bili account','bili _worker deadbeef','plugin list','bili info '+bv])
+    await cli(text, { env, error:'FORBIDDEN' })
+  step('个人设备令牌不可脱离 MCP 直接调用 CLI')
   const cert = join(root, 'tls.crt'),
     key = join(root, 'tls.key')
   media(process.env.OPENSSL_BIN || 'openssl', [
@@ -488,6 +473,7 @@ async function serviceChecks() {
           response.on('data', (chunk) => chunks.push(chunk))
           response.on('end', () => {
             try {
+              if (response.statusCode === 401) return resolve({ failed: true, status:401 })
               const outcome = JSON.parse(Buffer.concat(chunks))
               if (!outcome.result) return reject(new Error('MCP rejected ' + response.statusCode))
               return resolve({
@@ -505,7 +491,7 @@ async function serviceChecks() {
       req.end(body)
     })
   }
-  const help = () => rpc('astra_help', { query: 'bili' })
+  const help = (query = 'bili') => rpc('astra_help', { query })
   const execute = (command, args = []) => rpc('astra_run', { command, args })
   try {
     const visible = await until(
@@ -518,18 +504,16 @@ async function serviceChecks() {
       'HTTPS MCP 就绪',
       12000,
     )
-    assert.ok(JSON.stringify(visible.reply).includes('bili history stats'))
-    assert.ok(!JSON.stringify(visible.reply).includes('bili history search'))
-    assert.equal((await execute('bili history stats')).reply.data.total, 1)
-    assert.equal((await execute('bili history search')).failed, true)
-    assert.equal((await execute('plugin list')).failed, true)
-    assert.equal((await execute('bili _worker', ['deadbeef'])).failed, true)
-    await cli('auth role revoke fixture-scope mcp.cli')
-    await cli('auth role grant fixture-scope bili.history.search')
-    assert.equal((await execute('bili history search', ['42'])).reply.data.items.length, 1)
-    assert.equal((await execute('bili info', [bv, '--probe'])).failed, true)
-    await cli('auth role revoke fixture-scope bili.history.stats')
-    assert.equal((await execute('bili history stats')).failed, true)
+    assert.ok(!visible.failed)
+    for (const command of ['bili history stats','bili history search','bili history sync','bili info','bili account']) {
+      assert.equal((await help(command)).reply.command,command)
+    }
+    assert.equal((await execute('bili history stats')).reply.data.total,1)
+    assert.equal((await execute('bili history search',['42'])).reply.data.items.length,1)
+    assert.ok((await execute('plugin list')).reply.ok)
+    assert.ok((await execute('bili _worker',['deadbeef'])).failed)
+    assert.equal((await execute('bili info',[bv])).reply.data.bvid,bv)
+    assert.match(JSON.stringify((await help('bili info')).reply),/--probe/)
     const state = await cli('plugin list')
     const prior = JSON.stringify([
       'bili info',
@@ -548,13 +532,12 @@ async function serviceChecks() {
     })
     if (existsSync(join(root, 'B', 'index.json'))) {
       await plan('plugin update bili-media', { env: { ASTRA_PLUGIN_INDEX: join(root, 'B', 'index.json') } })
-      assert.equal((await execute('bili info', [bv])).failed, true)
+      assert.equal((await execute('bili info', [bv])).reply.data.bvid,bv)
       await plan('plugin rollback bili-media --to 1.0.0')
-      assert.equal((await execute('bili info', [bv])).failed, true)
-      await plan('plugin install bili --service-read allow')
+      assert.equal((await execute('bili info', [bv])).reply.data.bvid,bv)
     }
-    await plan('plugin install bili --service-read deny')
-    assert.equal((await execute('bili info', [bv])).failed, true)
+    await cli('mcp unpair fixture-reader --yes')
+    assert.equal((await execute('bili info',[bv])).status,401)
   } finally {
     if (server.exitCode === null && server.signalCode === null) {
       const stop = once(server, 'close')
@@ -566,7 +549,7 @@ async function serviceChecks() {
       }
     }
   }
-  step('真实本地 HTTPS MCP 两个工具，角色变化、旧调用、禁用和重新启用均无需重启')
+  step('真实本地 HTTPS MCP 两个工具，断开配对、旧调用、禁用和重新启用均无需重启')
 }
 // B 只存在于临时目录。处理器和依赖各自加标记，防止仅凭数据库版本号判断运行版本。
 async function secondIndex() {
@@ -792,16 +775,15 @@ async function revokeCheck() {
   step('仅轮换测试目录的令牌，旧 worker 未提交媒体和通知，第二项未执行，旧身份不可恢复')
 }
 async function recoveryChecks() {
-  await cli('auth principal add restore-reader --kind service')
-  await cli('auth role add restore-scope')
-  await cli('auth principal grant restore-reader restore-scope')
-  await cli('auth role grant restore-scope bili.history.stats')
-  const old = await cli('auth token create restore-reader', { secret: true })
+  const issue = async () => {
+    const item = await cli('mcp pair restore-reader --yes')
+    return {token:readFileSync(item.tokenFile,'utf8').trim(),id:item.tokenId}
+  }
+  const old = await issue()
   await invoke(['schedule', 'add', 'hold', '--every', '2h', '--cmd', 'bili info ' + bv])
   const store = await cli('backup')
-  await cli('auth role revoke restore-scope bili.history.stats')
-  await cli('auth token revoke ' + old.id)
-  const current = await cli('auth token create restore-reader', { secret: true })
+  await cli('mcp unpair restore-reader --yes')
+  const current = await issue()
   await cli('schedule disable hold')
   const names = store.files.map((x) => x.name)
   for (const name of ['astra.db', 'bili-session.json', 'plugin-registry.sqlite', 'bili-profile.json'])
@@ -822,11 +804,9 @@ async function recoveryChecks() {
   assert.ok(existsSync(restored.previousKept))
   assert.equal((await cli('bili history stats')).total, 1)
   await cli('auth whoami', { env: { ASTRA_TOKEN: old.token }, error: 'AUTH_INVALID_TOKEN' })
-  await cli('auth whoami', { env: { ASTRA_TOKEN: current.token } })
-  assert.equal(
-    db((c) => c.prepare("select count(*) as n from astra_grant where pattern='bili.history.stats'").get().n),
-    0,
-  )
+  await cli('auth whoami', { env: { ASTRA_TOKEN: current.token }, error:'FORBIDDEN' })
+  assert.ok((await cli('mcp devices')).devices.some(d=>d.tokenId===current.id && d.paired && d.state==='active'))
+  assert.equal(db(c=>c.prepare('select count(*) n from astra_mcp_device where token_id=?').get(current.id).n),1)
   assert.equal(
     db((c) => c.prepare("select enabled from schedules where name='hold'").get().enabled),
     0,
@@ -840,7 +820,8 @@ async function recoveryChecks() {
   await invoke(restore)
   assert.ok((await cli('plugin doctor bili')).healthy)
   await cli('auth whoami', { env: { ASTRA_TOKEN: old.token }, error: 'AUTH_INVALID_TOKEN' })
-  await cli('auth whoami', { env: { ASTRA_TOKEN: current.token } })
+  await cli('auth whoami', { env: { ASTRA_TOKEN: current.token }, error:'FORBIDDEN' })
+  assert.ok((await cli('mcp devices')).devices.some(d=>d.tokenId===current.id && d.paired && d.state==='active'))
   await cli('schedule remove hold')
   step('SQLite 两次还原均保留撤权与调度开关，损坏回执和迁移摘要漂移均拒绝')
 }
@@ -961,7 +942,7 @@ async function main() {
   if (process.argv.includes('--with-postgres')) await postgresChecks()
   await subscriptionChecks()
   await jobChecks()
-  await serviceChecks()
+  await deviceChecks()
   await scheduleChecks()
   await favoriteChecks()
   await mediaChecks()

@@ -2,14 +2,11 @@ import semver from 'semver'
 import { AstraError } from '../errors.ts'
 import type { Command } from '../command.ts'
 import { pluginContext } from './context.ts'
-import { permissionKey, ownerReader, sessionReader } from './permissions.ts'
+import { permissionKey, ownerReader } from './permissions.ts'
 import { currentIdentity } from '../identity.ts'
-import { reportName, sessionOutput } from './session-report.ts'
-import { activeReads, trustedEligible } from './access.ts'
-import { stableOrigin } from './personal.ts'
+import { isOwner } from '../auth.ts'
 import { allowsCall } from './format.ts'
 import {resolveBundle} from './loader.ts'
-import {serviceKey,serviceCommands} from './state.ts'
 import { readInstalled, scanInstalled, type PackageInfo } from './package.ts'
 import { knownIndex, revoked } from './registry.ts'
 import { locations, snapshot, stale, type Body, type Snapshot } from './state.ts'
@@ -127,42 +124,26 @@ export async function inspectCatalog(base: Snapshot, host: Host, only?: string) 
 }
 
 export function pluginCommands(base: Snapshot, host: Host, { metadata, blocked } = inspect(base.body, host)): Command[] {
-  const stable = stableOrigin(host.version)
   return base.body.packages.flatMap(pin => {
     const info = metadata.get(pin.id)
     if (!info || !pin.enabled || blocked.has(pin.id)) return []
-    const approved = pin.id === 'bili' && !!base.body.biliService && base.body.biliService === serviceKey(base.body.packages)
-      ? serviceCommands : activeReads(pin.id,base.body,metadata)
-    const declaration = info.manifest.assistant
-    const declared = declaration && stable(pin) ? declaration : undefined
-    // 旧 SDK 包与专用原生适配器沿用原有策略。新普通插件没有声明时只允许本机使用。
-    const legacy = !declaration && (info.manifest.hooks.length > 0 ||
-      semver.lt(semver.minVersion(info.manifest.requires.astra) ?? '2.4.0','2.4.0'))
     const result: Command[] = info.commands.map(({ path, handler, ...spec }) => {
       const name = [pin.id, ...path].join(' ')
-      const assistant = (['public','personal','execute'] as const).find(tier=>declared?.[tier]?.includes(name))
-      const summaryOnly = !!info.manifest.permissions && name===reportName && approved.includes(name)
-      const serviceRead = summaryOnly || (!info.manifest.permissions && approved.includes(name) &&
-        (!declaration || assistant === 'public' || assistant === 'personal'))
-      const trusted = !info.manifest.permissions && !spec.hidden && !spec.localOnly &&
-        (legacy || assistant === 'execute') && trustedEligible(name, pin)
       return {
         ...spec,
         name,
-        localOnly: !!spec.localOnly || (!serviceRead && !trusted),
-        provider: { pluginId: pin.id, generation: base.generation, digest: pin.sha256, serviceRead, trustedEligible: trusted,
-          ...(summaryOnly ? { summaryOnly:true } : {}), ...(assistant ? { assistant } : {}) },
+        localOnly: true,
+        provider: { pluginId: pin.id, generation: base.generation, digest: pin.sha256 },
         async run(ctx) {
+          const who = currentIdentity()
+          if (!isOwner(who) || who.source !== 'file') throw new AstraError('FORBIDDEN', '插件需要本机所有者')
           if (snapshot().generation !== base.generation) stale()
           const bundle = resolveBundle(base, pin.id, host.version)
           if (info.manifest.hooks.includes('domain')) {
             const { executeDomain } = await import('./domain-runtime.ts')
             return executeDomain(bundle,name,ctx)
           }
-          const summary = summaryOnly && currentIdentity().kind==='service'
-          if (summary && (ctx.positionals.length || Object.keys(ctx.values).length))
-            throw new AstraError('FORBIDDEN','服务只可查询无参数的游玩摘要')
-          const database = summary ? sessionReader(base,pin,metadata,ctx.signal,host.version) : info.manifest.permissions
+          const database = info.manifest.permissions
             ? ownerReader(base, pin, info.manifest, ctx.signal) : undefined
           const { plugin, libraries } = await bundle.load()
           const context = pluginContext(ctx, info.manifest.capabilities)
@@ -184,7 +165,6 @@ export function pluginCommands(base: Snapshot, host: Host, { metadata, blocked }
           const output = await plugin.handlers[handler]!(context)
           if (!output || output.data === undefined)
             throw new AstraError('PLUGIN_PROTOCOL', pin.id + ' 未返回 data')
-          if (summary) return sessionOutput(output.data)
           return output
         },
       }

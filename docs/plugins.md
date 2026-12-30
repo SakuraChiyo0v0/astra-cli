@@ -4,7 +4,7 @@ Astra 2.0 默认从[独立插件仓](https://github.com/SakuraChiyo0v0/astra-plu
 
 ## 个人使用
 
-2.6.0 起可为个人设备[一次开启 MCP 所有者权限](MCP.md#个人设备全开)。此后新启用的插件自动可用。例子用 `astra` 代表安装目录中的 `node astra.mjs`。先确认 `ASTRA_HOME` 指向自己的实例，并使用本机文件 owner。
+[配对个人设备](MCP.md#首次配对)后，新启用的插件自动可用。例子用 `astra` 代表安装目录中的 `node astra.mjs`。先确认 `ASTRA_HOME` 指向自己的实例，并使用本机文件所有者身份。
 
 ```sh
 astra plugin trust
@@ -13,24 +13,24 @@ astra plugin install steam
 astra plugin info steam
 ```
 
-第二步是一次明确的信任选择。它允许内置发行公钥签发的 stable 正式原生域以宿主权限运行，包括访问本机和网络。签名、撤销、依赖与包摘要校验仍然执行。**信任只覆盖当前插件目录**，共用该目录的宿主共用选择。首次读取数据库表、B 站凭据代理、跨插件调用、独立状态和新增只读共享仍需确认。既有平台的登录要求不变。
+第二步是一次明确的信任选择。它允许内置发行公钥签发的 stable 正式原生域以宿主权限运行，包括访问本机和网络。签名、撤销、依赖与包摘要校验仍然执行。**信任只覆盖当前插件目录**，共用该目录的宿主共用选择。首次读取数据库表、B 站凭据代理、跨插件调用和独立状态仍需确认。既有平台的登录要求不变。
 
-交互式终端在 stderr 集中列出需确认的变化，输入 `y` 后再校验同一份计划。默认严格模式、非交互脚本以及需要留档时，使用下文的预览和摘要确认。用 `astra plugin trust strict` 恢复严格策略，已装的包、已有角色和已批准的查询保持不变。
+交互式终端在 stderr 集中列出需确认的变化，输入 `y` 后再校验同一份计划。默认严格模式、非交互脚本以及需要留档时，使用下文的预览和摘要确认。用 `astra plugin trust strict` 恢复严格策略，已安装的包和设备配对保持不变。
 
-兼容更新需能验证原始签名批次，主包及依赖均为启用的正式包，版本不倒退且不跨主版本，除版本号外的清单和命令描述不变。已批准的只读范围才会绑定到新摘要。新表读取、换源、回退和已经撤销的授权都不会自动获批。用 `plugin update <id> --dry-run` 查看 `renewed` 和 `revokedReads`。显式传 `--service-read deny` 可撤回该包的普通只读共享，可信执行权限需另行撤回。
+兼容更新需能验证原始签名批次，主包及依赖均为启用的正式包，版本不倒退且不跨主版本，除版本号外的清单和命令描述不变。表读取授权仍绑定具体包。用 `plugin update <id> --dry-run` 查看变更和 `needsApproval`。
 
 ## 选择功能
 
-下表是 2.6.0 宿主搭配完整离线包 stable-3 的公开命令数。在线签名索引可能包含更多包。
+下表是 2.7.0 宿主搭配完整离线包 stable-3 的公开命令数。在线签名索引可能包含更多包。
 
 | 空白实例 | 公开命令 | 用途 |
 |---|---:|---|
-| 核心 | 83 | 身份、配置、数据、调度、任务、MCP、插件管理 |
-| `--preset maps` | 86 | BeatSaver |
-| `--preset video` | 135 | Bilibili、媒体处理和分 P、画质库 |
-| `--preset desktop` | 265 | 常用桌面组合 |
-| `--preset nas` | 251 | 常用 NAS 组合 |
-| `--preset full` | 423 | 核心及 340 条业务命令 |
+| 核心 | 69 | 身份、配置、数据、调度、任务、MCP、插件管理 |
+| `--preset maps` | 72 | BeatSaver |
+| `--preset video` | 121 | Bilibili、媒体处理和分 P、画质库 |
+| `--preset desktop` | 251 | 常用桌面组合 |
+| `--preset nas` | 237 | 常用 NAS 组合 |
+| `--preset full` | 409 | 核心及 340 条业务命令 |
 
 预设只补缺失项，已安装插件保留当前版本和开关。`plugin search` 显示本次索引的预设。`cloud` 必须有 `quark`，`media` 在没有 `device` 时仍可做本地媒体处理。`bili-media` 是 `bili` 的硬依赖，安装时一并解析。查看反向依赖用 `plugin info <id>`。
 
@@ -53,15 +53,14 @@ $plan.data | ConvertTo-Json -Depth 10
 
 在独立测试实例中可安装 `beatsaver@1.1.0`，再执行 `plugin update beatsaver` 和 `plugin rollback beatsaver --to 1.1.0`。每步可先预览并附上相同参数确认。回退只使用已经验证且仍在本地的历史版本，之前失效的服务批准不会因回退恢复。
 
-## 十五个本机管理入口
+## 十四个插件管理入口
 
-管理入口接受本机文件 owner，也可通过明确授权的 MCP owner 使用。其他模式即使获得通配授权，也不能经 MCP 执行这些管理动作。业务包默认本地运行，单独批准的只读查询还需服务主体逐条授权。可信服务的前台业务授权独立于只读共享，详见 [MCP 分级授权](MCP.md#选择权限)。
+本机所有者和已配对设备都可以使用以下命令。安装或启用后，插件的公开命令和参数自动出现在 MCP 目录中。
 
 | `plugin` 子命令 | 说明 |
 |---|---|
 | `trust [official\|strict]` | 查询或切换本实例对官方正式源的信任 |
-| `access <服务名> [用途] [--only 范围]` | 不传用途时只诊断。配置见[按用途授权](MCP.md#按用途授权) |
-| `new <id> [--assistant 用途]` | 在当前可信插件源码仓中生成模板，保留已有目录，默认仅供本机使用 |
+| `new <id>` | 在当前可信插件源码仓中生成模板，保留已有目录 |
 | `dev <id> [--fixture 名称] [-- 命令与参数]` | 用模拟数据直接运行命令源码 |
 | `test <id>` | 验证构建契约，执行可用的插件测试 |
 | `list` | 读取当前生效代、版本、开关、实际可执行状态、阻塞原因和已退役的旧提供方 |
@@ -81,7 +80,7 @@ $plan.data | ConvertTo-Json -Depth 10
 
 沿用上面 `plugin install bili --dry-run` 的计划。该插件单独提供 44 条公开命令，分 P 和画质由独立库负责。完整升级后可直接检查 `plugin doctor bili`，无需重复安装。
 
-在空实例中应看到两个包、44 条新增命令、服务授权列表为空，以及凭据、媒体、任务等能力提示。核对来源和两个 SHA-256 后，单独确认这一份计划。
+在空实例中应看到两个包、44 条新增命令，以及凭据、媒体、任务等能力提示。核对来源和两个 SHA-256 后，单独确认这一份计划。
 
 ```powershell
 node $bin plugin install bili --accept-plan $plan.data.planDigest
@@ -102,7 +101,7 @@ node $bin bili info BV17x411w7KC
 | 旧任务 | 已有 0.93.0 的部署请用签名升级器。运行中或排队任务阻止切换，原版休眠任务保留原绑定。用 `job legacy <ID>` 预检，不会自动运行 |
 | 移除与重装 | 先用 `plugin remove bili --dry-run` 检查任务，再移除主包和未被依赖的库。保留业务数据、会话与历史版本，同版本只可重装相同摘要 |
 
-服务读取默认关闭。确需共享时，本机 owner 在 `plugin install bili --service-read allow --dry-run` 核对范围，用相同参数把 `--dry-run` 换为 `--accept-plan <摘要>`。仍须给服务主体逐项授予 `bili.info`、`bili.search`、`bili.history.stats` 或 `bili.history.search`。后两项会读取当前 B 站账号的个人历史。公开查询不带登录会话。`mcp.cli` 和 `bili.*` 均不代替精确授权。用 `--service-read deny` 撤销普通只读共享。可信模式另行撤回对应角色或命令权限。严格模式下，主包或依赖变化后需重新审批。个人模式只续用已批准且兼容的查询，回退不会恢复之前的批准。
+已配对设备使用本机所有者的 B 站账号。历史查询读取当前账号的个人归档，写入前请核对目标。
 
 `backup` 的回执记录插件代、包摘要、配置与文件摘要。SQLite 的 `backup restore` 只在同一实例、收据和业务表结构匹配时恢复业务表，保留恢复前副本和当前的授权、插件、会话、任务、订阅、调度及审计记录。不要在任务执行中恢复。PostgreSQL 的业务库需由数据库工具另行备份与恢复。更多验证及回退限制见 [P4 实施记录](归档/2026-12-28%20Astra%20插件化%20P4.md)。
 
@@ -138,9 +137,9 @@ const value = await ctx.services.call!('labels upper', ['--', text])
 
 在能提供该包的实例上，用本机文件来源的 owner 执行 `astra plugin install vrcx --dry-run`。核对 `data.source`、`data.packages` 中的版本、摘要和 `permissions`，再看 `data.needsApproval` 和新增的命令。`permissionsApprovedAfter` 表示应用计划后的状态。若不接受其中任何一项，停止即可。
 
-确认后运行 `astra plugin install vrcx --accept-plan <本次的 planDigest>`。在严格模式或非交互终端中缺少确认会返回 `PLUGIN_APPROVAL_REQUIRED`。计划改变时旧摘要失效。用 `astra plugin info vrcx` 查看 `permissionsApproved`。禁用或移除会撤销授权，重新启用、换包或回退到需要读取权限的版本时必须重新确认。表读取服务需要本机文件 owner 身份，包含显式授权的 MCP owner。
+确认后运行 `astra plugin install vrcx --accept-plan <本次的 planDigest>`。在严格模式或非交互终端中缺少确认会返回 `PLUGIN_APPROVAL_REQUIRED`。计划改变时旧摘要失效。用 `astra plugin info vrcx` 查看 `permissionsApproved`。禁用或移除会撤销授权，重新启用、换包或回退到需要读取权限的版本时必须重新确认。表读取服务需要本机文件 owner 身份，包含已配对的个人设备。
 
-如需只给助手共享查询，正式签名的 vrcx 可单独批准无参数的 `vrcx session` 统计。详见[按用途授权](MCP.md#按用途授权)。这种只读共享不开放其他命令、任意 SQL、选定账号或调整间隔。使用本地索引安装的开发包不能开放该摘要。
+已配对设备可以使用启用的 `vrcx` 插件提供的全部命令和参数。请勿把设备令牌作为只读查询凭据分发。
 
 ### 开发约束
 
@@ -167,7 +166,7 @@ return { data: rows }
 ```sh
 npm run build:core
 node scripts/verify-database-plugin.mjs .data/build/core/astra.mjs ../astra-plugins/.artifacts/vrcx-test/index.json
-# 验证服务摘要时传入含 index.json 和正式 vrcx 包的已签名目录
+# 验证已配对设备的访问时传入含 index.json 和正式 vrcx 包的已签名目录
 node scripts/verify-database-plugin.mjs .data/build/core/astra.mjs ../stable-7
 ```
 
@@ -188,7 +187,7 @@ npm run test:plugin -- hello-world
 npm run dev -- vrcx session
 ```
 
-已有 2.4.0 本机文件 owner 时，在同一目录也可用宿主启动。把插件命令自己的选项放在 `--` 后面。
+在同一目录也可以用本机所有者身份启动。把插件命令自己的选项放在 `--` 后面。
 
 ```sh
 astra plugin new hello-world
@@ -199,42 +198,9 @@ astra plugin dev vrcx --fixture session -- session --gap 1
 
 `dev` 使用临时用户目录和 SDK TestKit，模拟数据放在插件的 `fixtures/`。运行结果带 `mock: true`。原生域、后台任务和库需要完整宿主，可先用 `test` 校验构建和已有测试。没有单独用例时报告仅完成契约检查。这些命令会执行本地源码，只用于可信仓库。正式试装和真实服务联调仍用独立测试实例。
 
-## 由插件声明助手用途
+## MCP 命令发现
 
-在插件仓运行 `npm run plugin:new -- fieldnote --assistant public` 即可把生成的根命令标为公开查询。也可用 `astra plugin new fieldnote --assistant public`。不加选项时，新模板默认只供本机使用。已有插件只需调整自己的 `plugin.json` 和版本。SDK 快照仍为 1.4.0。
-
-假设 `plugin.ts` 中实际定义了 `fieldnote lookup`、`fieldnote saved` 和 `fieldnote publish`，在清单中加入以下字段。只写需要的用途，空的分类请省略。
-
-```json
-{
-  "requires": { "astra": ">=2.4.0 <3", "node": ">=24" },
-  "assistant": {
-    "public": ["fieldnote lookup"],
-    "personal": ["fieldnote saved"],
-    "execute": ["fieldnote publish"]
-  }
-}
-```
-
-| 分类 | 适合的命令 | 本机需要确认的范围 |
-| --- | --- | --- |
-| `public` | 公开内容查询 | 正式包批准只读共享，再给具体设备配置 `public` 或 `personal` |
-| `personal` | 个人记录查询 | 正式包批准只读共享，再给具体设备配置 `personal` |
-| `execute` | 可产生写入的前台操作 | 正式包声明，使用独立账号和 `execute --only fieldnote.publish`，只读批准不含执行 |
-
-清单写空格分隔的完整命令名，`--only` 则用点号。每项必须是本插件实际定义的命令，最长 80 字符，每个用途最多 32 项，同一个命令只能出现一次。不支持通配符、凭据命令或带已知写入选项的查询。受限查询可使用该命令声明的长选项，`astra_help` 会显示可用参数。
-
-仅普通 SDK 命令插件支持此扩展，可选 `http`。原生域、账号、后台处理、数据库读取、宿主配置、持久状态、跨插件调用和库导出仍按专用契约处理。清单描述用途，无法隔离进程或证明代码没有副作用。作者仍需审核处理器和依赖，变更已发布的包时要提升版本。
-
-用 `npm run test:plugin -- fieldnote` 检查声明，`npm run dev -- fieldnote lookup` 模拟执行。开发包、预览包不会借此开放给助手。经过正式签名后，可在已初始化的 2.4.0 实例中操作。以下只是示例，`fieldnote` 不是已发布的包。
-
-```sh
-astra plugin install fieldnote --service-read allow
-astra mcp pair laptop personal --only fieldnote.saved
-astra mcp pair laptop --only fieldnote.saved
-```
-
-首次配对的服务名单和令牌交付见[接入指南](MCP.md#首次配对)。宿主从包中读取声明，不需要单独登记业务名、用途或查询参数。除 `owner` 外，安装新插件不会给老设备追加权限。命令换用途后需重新授权，删除声明后新模板中的命令回到本机。使用旧模板的历史包保留兼容策略。
+宿主读取启用插件的公开命令。旧签名包的 `assistant` 字段仅保留格式校验，新增命令不需要声明用途或单独授权。隐藏的内部入口不会公开。
 
 ## 写一个自己的本地插件
 
@@ -289,4 +255,4 @@ Remove-Item Env:ASTRA_PLUGIN_INDEX
 
 ## 备份和回退
 
-停止写入后备份整个实例目录和数据库。保留注册库、`preview-index` 签名历史、`store`、升级收据、原入口备份以及共享节点文件。远端数据库另做一致性备份。不要恢复单独一个旧注册库来跳过撤销记录或重新开放服务权限。详见[发行和入口切换](release-assets.md)与[任务迁移](domain-jobs.md)。
+停止写入后备份整个实例目录和数据库。保留注册库、`preview-index` 签名历史、`store`、升级收据、原入口备份以及共享节点文件。远端数据库另做一致性备份。不要恢复单独一个旧注册库来跳过撤销记录或恢复已撤销的配对。详见[发行和入口切换](release-assets.md)与[任务迁移](domain-jobs.md)。

@@ -15,6 +15,8 @@ import { pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { pack } from 'tar-stream'
 import { hash } from '../src/core/plugins/format.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { newToken, hashToken } from '../src/core/identity.ts'
 import { handoff } from '../src/core/dispatch.ts'
 import { PREVIEW_ROOT } from '../src/core/plugins/preview-root.ts'
 
@@ -135,10 +137,10 @@ async function build(version, assistant) {
           join(dir, 'scripts', file + '.mjs'),
           'import ' + JSON.stringify(pathToFileURL(join(plugins, 'scripts', file + '.mjs')).href),
         )
-      assert.equal(cli(['plugin', 'new', id, '--assistant', 'public'], { cwd: dir }).id, id)
-      assert.deepEqual(JSON.parse(readFileSync(join(plugin, 'plugin.json'))).assistant, { public: [id] })
+      assert.equal(cli(['plugin', 'new', id], { cwd: dir }).id, id)
+      assert.equal(JSON.parse(readFileSync(join(plugin, 'plugin.json'))).assistant, undefined)
       assert.equal(cli(['plugin', 'dev', id], { cwd: dir }).mock, true)
-      assert.deepEqual(cli(['plugin', 'test', id], { cwd: dir }).assistant, { public: [id] })
+      cli(['plugin', 'test', id], { cwd: dir })
     }
     const source = commands.map(
       ({ path, handler: _, ...c }) =>
@@ -313,27 +315,50 @@ async function serve() {
     await closed
   }
 }
-function pair(name, mode, scope) {
-  const applied = apply(['mcp', 'pair', name, mode, ...(scope ? ['--only', scope] : [])])
-  assert.equal(applied.pairing.state, 'active')
-  assert.equal(dirname(applied.tokenFile), env.ASTRA_HOME)
-  const token = readFileSync(applied.tokenFile, 'utf8').trim()
+function pair(name) {
+  const args = ['mcp','pair',name]
+  assert.equal(cli(args).applied,false)
+  const made = cli([...args,'--yes'])
+  assert.ok(made.applied && made.paired)
+  assert.equal(dirname(made.tokenFile),env.ASTRA_HOME)
+  const token = readFileSync(made.tokenFile,'utf8').trim()
   assert.ok(/^astra_[0-9a-f]{64}$/.test(token))
   return token
 }
+
 async function verify() {
-  const reader = pair('tablet', 'public', 'fieldnote.lookup')
-  const personal = pair('phone', 'personal', 'fieldnote.saved')
-  const writer = pair('worker', 'execute', 'fieldnote.publish')
-  const owner = pair('laptop', 'owner')
   const run = (token, command, args = []) => post(token, 'astra_run', { command, args })
-  const status = cli(['plugin', 'access', 'laptop'])
-  assert.equal(status.effectiveMode, 'owner')
-  assert.equal(cli(['mcp', 'pair', 'laptop']).effectiveMode, 'owner')
-  assert.equal(cli(['plugin', 'access', 'laptop', '--only', 'fieldnote.internal']).effectiveMode, 'owner')
-  assert.deepEqual(status.grants, ['mcp.owner'])
-  assert.equal((await post(owner)).content.count, status.visible.length)
-  assert.ok(!(await post(owner, 'astra_help', { query: 'fieldnote internal' })).error)
+  const owner = pair('laptop')
+  const db = new DatabaseSync(join(env.ASTRA_HOME,'astra.db'))
+  const tablet = newToken()
+  const alternate = newToken()
+  const bot = newToken()
+  const actor = db.prepare('select principal_id id, token_id tokenId from astra_mcp_device').get()
+  try {
+    db.exec(`insert into astra_principal (id,kind,name,created_at) values ('desk','service','tablet','1'), ('legacy','bot','bot','1');
+      create table astra_mcp_pair(principal_id text primary key,token_id text);
+      insert into astra_mcp_pair values('desk','12345678')`)
+    const insert = db.prepare("insert into astra_token(id, principal_id,token_hash,created_at) values(?,?,?,'1')")
+    insert.run('12345678','desk',hashToken(tablet))
+    insert.run('23456789',actor.id,hashToken(alternate))
+    insert.run('34567890','legacy',hashToken(bot))
+  } finally { db.close() }
+  for (const token of [tablet, alternate, bot, readFileSync(join(env.ASTRA_HOME,'token'),'utf8').trim()])
+    assert.equal((await post(token)).status,401)
+  const reuse = ['mcp','pair','tablet','--reuse','12345678']
+  assert.equal(cli(reuse).applied,false)
+  assert.equal((await post(tablet)).status,401)
+  const paired = cli([...reuse,'--yes'])
+  assert.ok(paired.applied && !paired.tokenFile)
+  assert.equal(cli(['mcp','devices']).devices.filter(d=>d.paired).length,2)
+  const expected = cli(['help']).commands.filter(c=>c.command !== 'mcp serve')
+  for (const token of [owner,tablet]) {
+    assert.equal((await post(token)).content.count, expected.length)
+    for (const c of expected.filter(c=>c.command.startsWith('fieldnote '))) {
+      assert.deepEqual((await post(token,'astra_help',{query:c.command})).content,c)
+      assert.equal((await run(token,c.command)).content.data.kind,'owner')
+    }
+  }
   const who = (await run(owner, 'auth whoami')).content.data
   assert.equal(who.identity.kind, 'owner')
   assert.equal(who.identity.source, 'file')
@@ -343,72 +368,36 @@ async function verify() {
   assert.equal((await run(owner, 'fieldnote lookup', ['--topic=full'])).content.data.topic, 'full')
   assert.ok((await run(owner, 'mcp serve')).error)
   assert.ok((await run(owner, 'plugin list', ['--help'])).error)
-  assert.ok((await run(owner, 'auth principal add', ['scratch'])).content.ok)
-  const created = (await run(owner, 'auth token create', ['scratch', '--days', '1'])).content
-  assert.ok(created.ok && !/astra_[0-9a-f]{64}/.test(JSON.stringify(created)))
-  assert.equal(dirname(created.data.tokenFile), env.ASTRA_HOME)
-  assert.ok(/^astra_[0-9a-f]{64}$/.test(readFileSync(created.data.tokenFile, 'utf8').trim()))
-  assert.ok((await run(owner, 'auth principal purge', ['scratch'])).error)
-  assert.ok((await run(owner, 'auth principal purge', ['scratch', '--yes'])).content.ok)
+  for (const command of ['auth principal add','plugin access','auth token create'])
+    assert.ok((await run(owner,command)).error)
   const extra = { ASTRA_TOKEN: owner }
-  const device = cli(['auth', 'whoami'], { extra })
-  assert.equal(device.identity.kind, 'service')
   assert.equal(cli(['plugin', 'list'], { extra, fail: true }).code, 'FORBIDDEN')
-  const actor = { id: device.identity.id, tokenId: device.tokenId }
-  const ticket = handoff({ name: 'plugin list' }, 'mcp.owner', actor)
+  const ticket = handoff({ name: 'plugin list' }, 'mcp', actor)
   const rejected = (changes) => cli(['plugin', 'list'], {
     extra: { ...extra, ASTRA_EXPECT_COMMAND: ticket, ...changes }, fail: true,
   }).code
   assert.equal(rejected({ ASTRA_MCP_PRINCIPAL: 'tablet' }), 'FORBIDDEN')
-  assert.equal(rejected({ ASTRA_EXPECT_COMMAND: handoff({ name: 'plugin list' }, 'mcp.owner') }), 'PLUGIN_STATE_CHANGED')
-  assert.equal(rejected({ ASTRA_EXPECT_COMMAND: handoff({ name: 'auth whoami' }, 'mcp.owner', actor) }), 'PLUGIN_STATE_CHANGED')
-  const alternate = cli(['auth', 'token', 'create', 'laptop'])
-  assert.equal(rejected({ ASTRA_TOKEN: alternate.token }), 'PLUGIN_STATE_CHANGED')
-  assert.equal((await post(alternate.token)).status, 401)
-  const help = await post(reader, 'astra_help', { query: 'fieldnote lookup' })
-  assert.equal(help.status, 200)
-  assert.match(JSON.stringify(help.content), /topic/)
-  assert.equal((await post(reader)).content.count, 1)
-  assert.deepEqual((await run(reader, 'fieldnote lookup', ['--topic', 'demo'])).content.data, {
-    kind: 'service',
-    topic: 'demo',
-  })
-  assert.equal((await run(reader, 'fieldnote lookup', ['--topic=sample'])).content.data.topic, 'sample')
-  for (const command of ['fieldnote saved', 'fieldnote publish', 'fieldnote internal', 'mcp pair', 'auth token create'])
-    assert.ok((await run(reader, command)).error, command)
-  assert.ok((await run(reader, 'fieldnote lookup', ['--download'])).error)
-  assert.ok((await run(personal, 'fieldnote saved')).content.ok)
-  assert.ok((await run(personal, 'fieldnote lookup')).error)
-  assert.ok((await run(writer, 'fieldnote publish')).content.ok)
-  assert.ok((await run(writer, 'fieldnote internal')).error)
-  assert.equal(cli(['fieldnote', 'publish'], { extra: { ASTRA_TOKEN: writer }, fail: true }).code, 'FORBIDDEN')
-  const other = cli(['auth', 'token', 'create', 'tablet']).token
-  assert.ok(other)
-  assert.equal((await post(other)).status, 401)
+  for (const invalid of [
+    handoff({name:'plugin list'},'mcp',{}),
+    handoff({name:'auth whoami'},'mcp',actor),
+    handoff({name:'plugin list'},'mcp.owner',actor),
+  ]) assert.equal(rejected({ASTRA_EXPECT_COMMAND:invalid}),'PLUGIN_STATE_CHANGED')
+  assert.equal(rejected({ASTRA_TOKEN:alternate}),'PLUGIN_STATE_CHANGED')
+  assert.equal((await run(tablet,'fieldnote lookup',['--topic','demo'])).content.data.topic,'demo')
+  assert.ok((await run(tablet,'fieldnote lookup',['--download'])).error)
   await publishFixture('1.1.0', { personal: ['fieldnote lookup', 'fieldnote saved'], execute: ['fieldnote publish'] })
-  apply(['plugin', 'update', id, '--offline', media, '--service-read', 'allow'])
-  assert.ok((await run(reader, 'fieldnote lookup')).error, '命令改成个人查询后不允许沿用公开授权')
-  assert.ok((await run(personal, 'fieldnote saved')).content.ok)
-  apply(['plugin', 'access', 'tablet', 'personal', '--only', 'fieldnote.lookup'])
-  assert.ok((await run(reader, 'fieldnote lookup')).content.ok)
-  apply(['mcp', 'pair', 'tablet', 'off'])
-  assert.equal((await post(reader)).status, 401)
-  assert.ok((await run(personal, 'fieldnote saved')).content.ok)
+  apply(['plugin','update',id,'--offline',media])
+  assert.ok((await run(tablet,'fieldnote lookup')).content.ok)
+  cli(['mcp','unpair','tablet','--yes'])
+  assert.equal((await post(tablet)).status,401)
+  assert.ok((await run(owner,'fieldnote saved')).content.ok)
   await publishFixture('1.2.0', undefined)
-  apply(['plugin', 'update', id, '--offline', media])
-  assert.ok((await run(writer, 'fieldnote publish')).error)
-  assert.ok((await run(personal, 'fieldnote saved')).error)
-  assert.equal((await run(owner, 'fieldnote publish')).content.data.kind, 'owner')
-  assert.equal((await run(owner, 'fieldnote internal')).content.data.kind, 'owner')
-  apply(['plugin', 'access', 'laptop', 'off'])
-  assert.ok((await run(owner, 'plugin list')).error)
-  assert.equal(rejected({}), 'FORBIDDEN')
-  apply(['plugin', 'access', 'laptop', 'owner'])
-  assert.ok((await run(owner, 'plugin list')).content.ok)
-  apply(['mcp', 'pair', 'laptop', 'off'])
-  assert.equal((await post(owner)).status, 401)
-  assert.equal(rejected({}), 'AUTH_INVALID_TOKEN')
-  assert.ok((await run(writer, 'plugin list')).error)
+  apply(['plugin','update',id,'--offline',media])
+  assert.equal((await run(owner,'fieldnote publish')).content.data.kind,'owner')
+  assert.equal((await run(owner,'fieldnote internal')).content.data.kind,'owner')
+  cli(['mcp','unpair','laptop','--yes'])
+  assert.equal((await post(owner)).status,401)
+  assert.equal(rejected({}),'AUTH_INVALID_TOKEN')
   assert.equal(cli(['fieldnote', 'publish']).kind, 'owner')
 }
 try {
@@ -426,12 +415,10 @@ try {
   cli(['mcp', 'pair', 'tablet', 'public', '--dry-run'], { ...localOptions, fail: true })
   const install = ['plugin', 'install', id, '--offline', media]
   assert.equal(cli([...install, '--dry-run'], { bin: original, fail: true }).code, 'PLUGIN_SIGNATURE')
-  assert.deepEqual(cli([...install, '--dry-run']).packages[0].assistant, assistant)
+  assert.ok(!('assistant' in cli([...install, '--dry-run']).packages[0]))
   apply(install)
-  assert.equal(cli(['mcp', 'pair', 'tablet', '--only', 'fieldnote.lookup']).checks[0].reason, 'approvalRequired')
-  cli(['mcp', 'pair', 'tablet', 'public', '--dry-run'], { fail: true })
-  apply(['plugin', 'update', id, '--offline', media, '--service-read', 'allow'])
-  assert.equal(cli(['plugin', 'info', id]).serviceRead, true)
+  assert.ok(!('serviceRead' in cli(['plugin','info',id])))
+  cli(['mcp','pair','tablet','--only','fieldnote.lookup'],{fail:true})
   await serve()
 } finally {
   assert.equal(dirname(realpathSync.native(root)), temp)
@@ -443,9 +430,10 @@ console.log(
     version,
     fixture: plugins ? 'plugin:new + compile' : 'fixture',
     https: true,
-    devices: 4,
+    devices: 2,
+    retainedToken: true,
     revoked: 401,
-    reclassified: true,
+    legacyMetadataIgnored: true,
     undeclared: 'owner',
     ownerRevoked: true,
   }),

@@ -16,6 +16,7 @@ const installed = refSchema.extend({
 export type Installed = z.infer<typeof installed>
 const bodySchema = z.object({
   packages: z.array(installed).max(256),
+  // 兼容旧注册库和任务快照。新代不生成或继承旧服务审批。
   biliService: digest.optional(),
   permissionApprovals: z.record(refSchema.shape.id, digest).optional(),
   serviceApprovals: z.record(refSchema.shape.id,digest).optional(),
@@ -104,14 +105,6 @@ export function snapshotAt(generation: number) {
   )
   if (!value) return integrity('任务绑定的插件代不存在')
   return value
-}
-
-// 服务账号的准入与宿主允许列表、主包和依赖的精确字节绑定。
-export const serviceCommands = ['bili info', 'bili search', 'bili history stats', 'bili history search']
-export function serviceKey(packages: Installed[]) {
-  const bili = packages.find((p) => p.id === 'bili')
-  const media = packages.find((p) => p.id === 'bili-media')
-  return bili && media ? hash(JSON.stringify([serviceCommands, bili.sha256, media.sha256])) : undefined
 }
 
 export function previous(id: string, version: string) {

@@ -3,7 +3,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import {join,resolve} from 'node:path'
 import {spawnSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
@@ -26,11 +27,9 @@ cli('auth','owner-token')
 writeFileSync(join(dir,'bili-session.json'),JSON.stringify({cookie:'SESSDATA='+randomUUID(),uid:'77'}))
 writeFileSync(join(dir,'llm-providers.json'),JSON.stringify({default:'mock',providers:{mock:{name:'mock',apiKey:randomUUID(),baseUrl:'https://mock.invalid/v1',models:{chat:'fixture'}}}}))
 const id='bili-music-sync'
-const cmd=['plugin','install',id,'--service-read','allow']
+const cmd=['plugin','install',id]
 const plan=cli(...cmd,'--dry-run')
-console.log(plan.packages.map(p=>p.id),plan.approvedQueries[id])
-assert.deepEqual(Object.keys(plan.approvedQueries),[id])
-assert.deepEqual(plan.serviceRead??[],[])
+assert.ok(!('approvedQueries' in plan) && !('serviceRead' in plan))
 cli(...cmd,'--accept-plan',plan.planDigest)
 assert.equal(cli('plugin','doctor').healthy,true)
 assert.equal(cli(id,'add','--folder','111').seen,0)
@@ -57,50 +56,40 @@ for(let i=0;i<10;i++) {
 console.log('schedule',status)
 assert.equal(status,'ok')
 cli('schedule','disable','sync-test')
-cli('auth','principal','add','reader','--kind','service')
-cli('auth','role','add','reader')
-cli('auth','role','grant','reader',id+'.history',id+'.status',id+'.run')
-cli('auth','principal','grant','reader','reader')
-const token=cli('auth','token','create','reader').token
-assert.ok(token)
+const made=cli('mcp','pair','reader','--yes')
+const token=readFileSync(made.tokenFile,'utf8').trim()
+const db=new DatabaseSync(join(dir,'astra.db'))
+const actor=db.prepare('select principal_id id, token_id tokenId from astra_mcp_device').get()
+db.close()
+assert.ok(token && actor)
+process.env.ASTRA_MCP_PRINCIPAL='reader'
 process.env.ASTRA_HOME=dir
 process.env.ASTRA_PLUGIN_INDEX=env.ASTRA_PLUGIN_INDEX
 const {snapshot}=await import('../src/core/plugins/state.ts')
 const {pluginCommands}=await import('../src/core/plugins/runtime.ts')
 const {tools}=await import('../src/mcp.ts')
-const {permitted}=await import('../src/core/mcp-policy.ts')
+const {callable}=await import('../src/core/mcp-policy.ts')
 const {setPinnedEntry}=await import('../src/core/entry.ts')
 setPinnedEntry(pathToFileURL(bin).href)
 const commands=pluginCommands(snapshot(),{version:cli('version').version,reserved:[],legacy:[],replaceable:[],legacyCommands:new Map()})
-const visible=permitted(commands,[id+'.history',id+'.status',id+'.run'])
-assert.deepEqual(visible.map(c=>c.name).sort(),[id+' history',id+' status'])
-const server=tools('2.2.0',visible,async argv=>({command:commands.find(c=>c.name===argv.slice(0,2).join(' '))}),token)
+const visible=commands.filter(callable)
+for(const suffix of ['status','history','pending','run']) assert.ok(visible.some(c=>c.name===id+' '+suffix))
+const server=tools(cli('version').version,commands,async argv=>({command:commands.find(c=>c.name===argv.slice(0,2).join(' '))}),token,actor)
 const client=new Client({name:'test',version:'1'})
 const [a,b]=InMemoryTransport.createLinkedPair()
 await server.connect(b)
 await client.connect(a)
 try{
- for(const cmd of ['status','history','pending','run']){
+ for(const cmd of ['status','history','pending']){
   const r=await client.callTool({name:'astra_run',arguments:{command:id+' '+cmd,args:[]}})
   console.log('mcp',cmd,r.isError?'denied':'ok')
-  assert.equal(!!r.isError,['pending','run'].includes(cmd))
+  assert.ok(!r.isError)
+  if(cmd==='pending')assert.equal(JSON.parse(r.content[0].text).data.total,0)
   if(cmd==='status')assert.equal(JSON.parse(r.content[0].text).data.configured,true)
   if(cmd==='history')assert.match(r.content[0].text,/wy:2034742057/)
  }
 }finally{await client.close();await server.close()}
-cli('auth','role','grant','reader',id+'.pending')
-const pendingPool=permitted(commands,[id+'.pending'])
-assert.equal(pendingPool.length,1)
-const second=tools('2.2.0',pendingPool,async()=>({command:pendingPool[0]}),token)
-const secondClient=new Client({name:'pending-test',version:'1'})
-const [left,right]=InMemoryTransport.createLinkedPair()
-await second.connect(right)
-await secondClient.connect(left)
-try {
-  const result=await secondClient.callTool({name:'astra_run',arguments:{command:id+' pending',args:['--limit','1']}})
-  assert.equal(JSON.parse(result.content[0].text).data.total,0)
-  console.log('mcp pending after grant ok')
-} finally { await secondClient.close(); await second.close() }
+cli('mcp','unpair','reader','--yes')
 cli('plugin','disable',id)
 cli('plugin','enable',id)
 assert.equal(cli(id,'history').total,1)

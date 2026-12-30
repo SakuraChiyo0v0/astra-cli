@@ -21,7 +21,7 @@ import { currentIdentity, currentToken } from './identity.ts'
 import { record as recordAudit } from './audit.ts'
 import { scheduleRoute, handoff } from './dispatch.ts'
 import { parseCommandArgs } from './command.ts'
-import { authorize, openAuth, scopeOf, allowedPatterns, resolveToken } from './auth.ts'
+import { isOwner, openAuth, resolveToken } from './auth.ts'
 import { launcherEntry } from './entry.ts'
 
 export interface Schedule {
@@ -47,12 +47,6 @@ export function parseInterval(raw: string): number {
   const minutes = unit === 's' ? Math.ceil(n / 60) : unit === 'h' ? n * 60 : unit === 'd' ? n * 1440 : n
   if (minutes < 1) throw invalidInput('间隔最小 1 分钟', '例如 `--every 1m`')
   return minutes
-}
-
-/** 受限主体只看到自己建的计划。 */
-function ownerScope(): string | null {
-  const identity = currentIdentity()
-  return identity.kind === 'owner' ? null : identity.name
 }
 
 function rowToSchedule(row: Record<string, unknown>): Schedule {
@@ -158,9 +152,8 @@ export async function addSchedule(input: {
 }
 
 export async function listSchedules(): Promise<Schedule[]> {
-  const scope = ownerScope()
   const rows = await all<Record<string, unknown>>('select * from schedules order by created_at desc')
-  return rows.map(rowToSchedule).filter((s) => (scope ? s.owner === scope : true))
+  return rows.map(rowToSchedule)
 }
 
 async function getSchedule(name: string): Promise<Schedule> {
@@ -170,18 +163,10 @@ async function getSchedule(name: string): Promise<Schedule> {
       exitCode: 4,
       hint: '`astra schedule list` 看现有计划',
     })
-  const schedule = rowToSchedule(row)
-  const scope = ownerScope()
-  if (scope && schedule.owner !== scope) {
-    throw new AstraError('NOT_FOUND', `没有这个调度：${name}`, {
-      exitCode: 4,
-      hint: '`astra schedule list` 看现有计划',
-    })
-  }
-  return schedule
+  return rowToSchedule(row)
 }
 
-/** 供 `schedule run` 用：按名字取（含归属校验）。 */
+/** 真正派发时仍核对计划绑定的身份与执行节点。 */
 export function getScheduleForRun(name: string): Promise<Schedule> {
   return getSchedule(name)
 }
@@ -191,7 +176,6 @@ export async function removeSchedule(name: string): Promise<boolean> {
   const schedule = await getSchedule(name)
   const n = await tx(async (c) => {
     await ensureScheduleTables(c)
-    await checkEditor(c, schedule)
     await c.exec('delete from astra_schedule_bindings where name=? and created_at=?', [
       schedule.name,
       schedule.createdAt,
@@ -207,7 +191,6 @@ export async function setEnabled(name: string, enabled: boolean): Promise<Schedu
   const schedule = await getSchedule(name)
   await tx(async (c) => {
     await ensureScheduleTables(c)
-    await checkEditor(c, schedule)
     const changed = await c.exec(
       'update schedules set enabled = ?, next_run_at = ? where name = ? and created_at = ?',
       [
@@ -251,15 +234,6 @@ export function splitCommand(command: string): string[] {
 
 /** 起一个分离进程跑这次调度，日志落 `<ASTRA_HOME>/logs/schedule-<name>.log`。 */
 type Receipt = { name: string; created: string; at: string; node: string }
-async function checkEditor(c: Conn, schedule: Schedule) {
-  const who = currentIdentity()
-  if (who.kind === 'owner') return
-  const [row] = await c.query<{ principal_id: string }>(
-    'select principal_id from astra_schedule_bindings where name=? and created_at=?',
-    [schedule.name, schedule.createdAt],
-  )
-  if (row?.principal_id !== who.id) throw new AstraError('SCHEDULE_BLOCKED', '调度主体已变化')
-}
 async function bound(schedule: Schedule) {
   const who = currentIdentity()
   if (!schedule.owner || schedule.owner !== who.name) return false
@@ -267,7 +241,7 @@ async function bound(schedule: Schedule) {
     'select principal_id from astra_schedule_bindings where name=? and created_at=?',
     [schedule.name, schedule.createdAt],
   )
-  // 老计划只信本地唯一且不可删除的 owner。服务账号重建同名后不能继承旧计划。
+  // 未记录主体编号的老计划只认本机文件所有者。
   return binding ? binding.principal_id === who.id : who.kind === 'owner' && who.source === 'file'
 }
 export async function acceptSchedule(raw: string | undefined) {
@@ -314,21 +288,11 @@ async function reason(schedule: Schedule, args: string[]) {
   }
   const token = currentToken(),
     who = currentIdentity()
-  if (!token || (command.localOnly && (who.kind !== 'owner' || who.source !== 'file'))) return 'permission'
+  if (!token || !isOwner(who) || ((command.localOnly || command.provider) && who.source !== 'file')) return 'permission'
   const db = await openAuth()
   try {
     const hit = await resolveToken(db, token)
     if (!hit || hit.principal.id !== who.id || hit.tokenId !== who.tokenId) return 'identity'
-    const scope = scopeOf(command.name)
-    if (!(await authorize(db, hit.principal, scope)).allowed) return 'permission'
-    if (
-      command.provider &&
-      (who.kind !== 'owner' || who.source !== 'file') &&
-      (!command.provider.serviceRead ||
-        who.kind !== 'service' ||
-        !(await allowedPatterns(db, hit.principal)).includes(scope))
-    )
-      return 'permission'
     return command
   } finally {
     await db.conn.close()
@@ -440,8 +404,6 @@ export async function runDue(): Promise<string[]> {
   const started: string[] = []
   for (const row of rows) {
     const schedule = rowToSchedule(row)
-    const scope = ownerScope()
-    if (scope && schedule.owner !== scope) continue
     try {
       await startHere(schedule)
       started.push(schedule.name)

@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { hashToken, maskToken, newToken } from '../src/core/identity.ts'
+import { hashToken, newToken } from '../src/core/identity.ts'
 
 test('newToken 前缀与长度固定', () => {
   const token = newToken()
@@ -19,12 +19,4 @@ test('hashToken 稳定且与明文不同', () => {
   assert.match(hashToken(token), /^[0-9a-f]{64}$/)
   assert.notEqual(hashToken(token), token)
   assert.notEqual(hashToken(token), hashToken(token + 'x'))
-})
-
-test('maskToken 只露头尾', () => {
-  const masked = maskToken('astra_' + 'b'.repeat(64))
-  assert.ok(masked.startsWith('astra_bbbb'))
-  assert.ok(masked.includes('…'))
-  assert.ok(!masked.includes('b'.repeat(20)))
-  assert.equal(maskToken('short'), '***')
 })

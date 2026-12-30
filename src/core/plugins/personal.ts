@@ -58,11 +58,11 @@ export function configureTrust(value: string) {
       channel: 'stable',
       keyId: PREVIEW_ROOT.keyId,
       effect: active
-        ? '已信任官方原生域以宿主权限运行，兼容更新可续用已有只读共享。新增敏感能力仍需确认。'
+        ? '已信任官方原生域以宿主权限运行。新增敏感能力仍需确认。'
         : '官方原生域需逐包确认。切换模式只影响后续操作，已安装的包和授权不变。',
       hint: active
         ? '用 astra plugin trust strict 恢复严格模式'
-        : '如接受官方正式原生域以宿主权限运行及兼容更新续用已有共享，可用 astra plugin trust official',
+        : '如接受官方正式原生域以宿主权限运行，可用 astra plugin trust official',
     }
   } catch (e) {
     throw storageError({ area: 'state' }, e)
@@ -93,7 +93,7 @@ export function stableOrigin(version: string) {
   }
 }
 
-// 由原来确切的授权生成下一份确切授权，绝不把来源信任当作远端授权。
+// 只有可信源中能力不变的兼容更新才可以沿用原生插件确认。
 // 主包和传递依赖都必须保留原来的命令、参数、配置、调用、权限与依赖约束。
 export function canRenew(id: string, before: Graph, after: Graph, verifyOrigin: (pin: Installed) => boolean) {
   const seen = new Set<string>()

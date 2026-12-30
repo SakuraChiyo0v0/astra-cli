@@ -9,13 +9,13 @@ import { execFile } from 'node:child_process'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
-import { allowedPatterns, openAuth, resolveToken, trustedMode } from './core/auth.ts'
+import { isOwner, openAuth, resolveToken } from './core/auth.ts'
 import { admittedService } from './core/mcp-pairing.ts'
 import { currentIdentity } from './core/identity.ts'
 import {handoff,targetOf} from './core/dispatch.ts'
 import { pinnedEntry } from './core/entry.ts'
 import { type Command, parseCommandArgs } from './core/command.ts'
-import { cliMode, ownerMode, permitted, discover, validateArgs } from './core/mcp-policy.ts'
+import { callable, discover, validArgs } from './core/mcp-policy.ts'
 export { acceptsService } from './core/mcp-pairing.ts'
 
 type Route = (argv: string[]) => Promise<{ command: Command } | null>
@@ -61,10 +61,10 @@ function execute(
   })
 }
 export function tools(
-  version: string, pool: Command[], route: Route, token: string, full = false,
-  shutdown?: AbortSignal, trusted = false, ownerCaller?: { id: string; tokenId: string },
+  version: string, commands: Command[], route: Route, token: string,
+  caller: { id: string; tokenId: string }, shutdown?: AbortSignal,
 ) {
-  const via = ownerCaller ? 'mcp.owner' : trusted ? 'mcp.trusted' : full ? 'mcp.cli' : 'mcp'
+  const pool = commands.filter(callable)
   const server = new McpServer({ name: 'astra', version })
   server.registerTool(
     'astra_help',
@@ -73,28 +73,28 @@ export function tools(
       inputSchema: { query: z.string().max(100).optional(), offset: z.number().int().nonnegative().optional() },
       annotations: { readOnlyHint: true },
     },
-    async ({ query, offset }) => reply(discover(pool, query, offset, full, trusted, !!ownerCaller)),
+    async ({ query, offset }) => reply(discover(pool, query, offset)),
   )
   server.registerTool(
     'astra_run',
     {
-      description: '执行已授权的 NAS Astra 命令。command 例如 douyin collects，args 按 argv 分项。写入、删除、授权等操作需先核实目标与授权。',
+      description: '以本机所有者身份执行 NAS Astra 命令。command 例如 douyin collects，args 按 argv 分项。写入、删除、授权等操作需先核实目标与授权。',
       inputSchema: {
         command: z.string().max(80),
-        args: z.array(z.string().max(full ? 32768 : 1024)).max(full ? 512 : 32).optional(),
-        ...(full ? { stdin: z.string().max(65536).optional().describe('CLI 标准输入文本。请勿在聊天中粘贴凭据。') } : {}),
+        args: z.array(z.string().max(32768)).max(512).optional(),
+        stdin: z.string().max(65536).optional().describe('CLI 标准输入文本。请勿在聊天中粘贴凭据。'),
       },
     },
     async ({ command, args = [], stdin }, extra) => {
       const c = pool.find((x) => x.name === command)
-      if (!c || !validateArgs(c, args, full, trusted, !!ownerCaller) || Buffer.byteLength(args.join('\0')) > 256 * 1024)
-        return reply({ error: '命令或参数未开放，请查 astra_help' }, true)
+      if (!c || !validArgs(args) || Buffer.byteLength(args.join('\0')) > 256 * 1024)
+        return reply({ error: '命令或参数不符，请查 astra_help' }, true)
       // MCP always returns JSON. Match CLI global flag handling before longest-prefix routing.
       const rest = args.filter(a => a !== '--pretty' && a !== '--table' && a !== '--json')
       const argv = [...command.split(' '), ...rest]
       const routed = await route(argv)
       if (!routed || targetOf(routed.command) !== targetOf(c))
-        return reply({ error: '命令或参数未开放，请查 astra_help' }, true)
+        return reply({ error: '命令或参数不符，请查 astra_help' }, true)
       try {
         if (args.includes('--json') && c.options?.json) {
           rest.push('--json')
@@ -107,7 +107,7 @@ export function tools(
       try {
         const result = JSON.parse(
           await execute(argv, token, shutdown ? AbortSignal.any([extra.signal, shutdown]) : extra.signal,
-            handoff(c, via, ownerCaller), full ? stdin : undefined),
+            handoff(c, 'mcp', caller), stdin),
         )
         if ((command === 'db ping' || command.startsWith('lib ')) && result.data) delete result.data.url
         if (command === 'douyin whoami' && result.data) delete result.data.file
@@ -147,12 +147,10 @@ export async function serve(version: string, pool: () => Promise<Command[]>, rou
       try {
         const who = await resolveToken(db, token)
         if (!who || !(await admittedService(db, principal, who.principal, who.tokenId))) return stop(401)
-        const grants = await allowedPatterns(db, who.principal)
-        const owner = ownerMode(grants)
         const host = currentIdentity()
-        if (owner && (host.kind !== 'owner' || host.source !== 'file')) return stop(403)
-        const server = tools(version, permitted(await pool(), grants), route, token, cliMode(grants),
-          shutdown.signal, trustedMode(grants), owner ? { id: who.principal.id, tokenId: who.tokenId } : undefined)
+        if (!isOwner(host) || host.source !== 'file') return stop(403)
+        const server = tools(version, await pool(), route, token,
+          { id: who.principal.id, tokenId: who.tokenId }, shutdown.signal)
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
