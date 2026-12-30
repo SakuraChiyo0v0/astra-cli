@@ -24,12 +24,22 @@ const bundle = resolveBundle(snapshot(), 'music', version)
 const proxy = createDomainJobs(bundle)
 const ctx = { positionals: [], signal: new AbortController().signal, values: {} }
 try {
-  const job = await runDomainCommand(bundle, 'music get', ctx, () =>
-    proxy.createJob({ domain: 'music', kind: 'songs', title: 'fixture-private', items: [{ id: '1', title: 'one' }] }),
-  )
-  await run("update job_items set status='downloaded' where job_id=?", [job.id])
-  await run("update jobs set status='done', done=1 where id=?", [job.id])
-  console.log(JSON.stringify({ ok: true, data: { id: job.id } }))
+  if (process.argv[3] === 'park') {
+    await run("insert into subscriptions (id,kind,target_id,title,every_hours,enabled,last_seen,created_at) values ('fixture','playlist','1','fixture',1,1,'[]',?)", [new Date().toISOString()])
+    const parked = await runDomainCommand(bundle, 'music subscribe run', ctx, () =>
+      proxy.createJob({ domain: 'music', kind: 'subscription', title: 'pending', meta: { subscriptionId: 'fixture' },
+        subscription: { id: 'fixture', kind: 'playlist', targetId: '1', lastSeen: [], lastCheckedAt: null, lastJobId: null },
+        items: [{ id: '2', title: 'two' }, { id: '3', title: 'three' }] }))
+    await run("update jobs set status='interrupted', error='WORKER_ERROR', pid=2147483646 where id=?", [parked.id])
+    console.log(JSON.stringify({ ok: true, data: { id: parked.id } }))
+  } else {
+    const job = await runDomainCommand(bundle, 'music get', ctx, () =>
+      proxy.createJob({ domain: 'music', kind: 'songs', title: 'fixture-private', items: [{ id: '1', title: 'one' }] }),
+    )
+    await run("update job_items set status='downloaded' where job_id=?", [job.id])
+    await run("update jobs set status='done', done=1 where id=?", [job.id])
+    console.log(JSON.stringify({ ok: true, data: { id: job.id } }))
+  }
 } finally {
   await closeState()
 }

@@ -27,9 +27,14 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 
-const version = '2.6.1',
+const version = '2.6.2',
   prior = '0.93.0'
 // 已签发的 2.x 主程序。原始迁移收据保留，回退只切入口。
+const host261 = {
+  version: '2.6.1',
+  stub: '219bc69ba3597d4a120b50c10910737b3c64abf1e558b8a0ff632d2e83f914af',
+  tree: '4b59aa9269ab6abda2c185ce6576ced2c720cb18d84440bf306b5d81b7f71da7',
+}
 const host260 = {
   version: '2.6.0',
   stub: '5ea43b92f0029f889bc35f236db199e865c2be22ce6b5c27ef250eeb51e36063',
@@ -357,7 +362,7 @@ function parseOptions(argv) {
   let values
   try {
     const strings = ['removed-schedule-proof', 'signature', 'home', 'target', 'preset', 'service-read', 'accept-plan']
-    const switches = ['dry-run', 'rollback', 'resume', 'prepare-only', 'shared-home', 'rebind-node', 'updated-plugins', 'retain-music-schedule']
+    const switches = ['dry-run', 'rollback', 'resume', 'prepare-only', 'shared-home', 'rebind-node', 'updated-plugins', 'retain-music-schedule', 'retain-interrupted-jobs']
     const options = Object.fromEntries([
       ...strings.map((k) => [k, { type: 'string' }]),
       ...switches.map((k) => [k, { type: 'boolean' }]),
@@ -428,9 +433,14 @@ export function verifyRetainedPackages(doctor, mode, expected) {
   }
   if (legacy) check(doctor.retained?.available && doctor.retained.version === prior, 'UPGRADE_BLOCKED')
   const pending = [...Object.values(doctor.domainJobs).flat(), ...(doctor.jobs ?? [])]
+  const pinned = pending.filter(p => !p.legacy)
+  const job = pinned[0]
   check(
-    pending.every((p) => p.legacy && ['cancelled', 'failed', 'interrupted', 'partial'].includes(p.status)) &&
-      (!legacy || doctor.retained?.unmatched === 0),
+    pinned.length === (mode.parked?.count ?? 0) &&
+      (!job || (doctor.domainJobs.music?.includes(job) && job.currentInstance && job.status === 'interrupted' &&
+        fingerprint([job.id, job.version, job.generation]) === mode.parked.pending)) &&
+      pending.every((p) => (p.legacy || p === job) && ['cancelled', 'failed', 'interrupted', 'partial'].includes(p.status)) &&
+      (!legacy || doctor.retained?.unmatched === pinned.length),
     'UPGRADE_BLOCKED',
   )
   return items
@@ -522,7 +532,7 @@ function upgrade(args, trial) {
     active = before === doc.stubSha256
   const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
   // 原始收据可能仍为 2.0.0。入口与已保存的回退副本决定直接来源版本。
-  const priorHosts = [host260, host250, host240, host231, host230, host221, host220, host210, host200]
+  const priorHosts = [host261, host260, host250, host240, host231, host230, host221, host220, host210, host200]
   const installed = priorHosts.find(h => h.version === record?.version)
   const fromV2 = Boolean(installed)
   const previousHost = priorHosts.find(h =>
@@ -530,7 +540,7 @@ function upgrade(args, trial) {
   if (fromV2) check(previousHost && previousHost.version >= installed.version, 'UPGRADE_INELIGIBLE')
   const updated = Boolean(opts['updated-plugins'])
   const musicSchedule = Boolean(opts['retain-music-schedule'])
-  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240, host250, host260].includes(previousHost), 'UPGRADE_INELIGIBLE')
+  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240, host250, host260, host261].includes(previousHost), 'UPGRADE_INELIGIBLE')
   const binding = join(plugins, 'upgrade-' + version + '-plugins.json')
   if (updated) check(fromV2 && record.preset === 'full' && !rebind, 'UPGRADE_INELIGIBLE')
   if (!updated && !rebind) check(!stat(binding), 'UPGRADE_BLOCKED')
@@ -635,13 +645,19 @@ function upgrade(args, trial) {
   const removal = opts['removed-schedule-proof']
   if (removal) check(updated && isAbsolute(removal) && !rebind, 'INVALID_INPUT')
   let removedSchedule
+  const parked = state.interruptedJobs
+  const retain = Boolean(opts['retain-interrupted-jobs'])
+  check(retain === Boolean(parked) && (!retain || (
+    !rebind && updated && ready && previousHost && parked.coreRelease === previousHost.version &&
+    parked.count === 1 && parked.queued > 0 && digest(parked.digest) && digest(parked.pending)
+  )), 'UPGRADE_BLOCKED')
   if (!rebind) {
     const done = state.completedJobs
     check(state.incompatibleJobs === 0 || (
-      updated && ready && [host230, host231, host240, host250, host260].includes(previousHost) &&
-      done && done.count === state.incompatibleJobs && digest(done.digest)
+      updated && ready && [host230, host231, host240, host250, host260, host261].includes(previousHost) &&
+      (done?.count ?? 0) + (parked?.count ?? 0) === state.incompatibleJobs && (!done || digest(done.digest))
     ), 'UPGRADE_BLOCKED')
-    if (state.incompatibleJobs && done.coreRelease !== previousHost.version) {
+    if (done && done.coreRelease !== previousHost.version) {
       const origin = priorHosts.find(h => h.version === done.coreRelease)
       check(origin, 'UPGRADE_BLOCKED')
       // 旧任务可能已跨过多次升级。每一跳都要有收据，并严格向任务来源版本前进。
@@ -670,7 +686,7 @@ function upgrade(args, trial) {
         checkup.items.some(i => i.id === 'bili-music-sync' && i.active && i.signedAtSequence >= 6), 'UPGRADE_BLOCKED')
     }
   }
-  const checkMode = { legacy, preset, sequence: doc.plugins.sequence, initialIndex: doc.plugins.indexSha256, updated, fromV2, prior: fallback.version }
+  const checkMode = { parked, legacy, preset, sequence: doc.plugins.sequence, initialIndex: doc.plugins.indexSha256, updated, fromV2, prior: fallback.version }
   // 额外记录迁移时的插件代和安装历史，原始收据仍用于核对首装清单。
   function verifyBinding(health, items, receiptData) {
     if (!updated) return
@@ -684,6 +700,7 @@ function upgrade(args, trial) {
       prior: previousHost.version, setupDigest, receipt: fingerprint(receiptData),
       generation: health.generation, history: proof.historyDigest, packages: pkgStamp(items),
       scheduleDigest: health.migration.scheduleDigest, musicSchedule,
+      ...(parked ? { interruptedJobs: parked } : {}),
       ...(health.migration.completedJobs ? { completedJobs: health.migration.completedJobs } : {}),
     })
     if (rollback || resume || stat(binding))
@@ -754,6 +771,7 @@ function upgrade(args, trial) {
     prepareOnly: readOnly,
     ...(removedSchedule ? {removedSchedule} : {}),
     ...(updated ? { pluginGeneration: checkup.generation, pluginIndex: checkup.updates.latestIndex } : {}),
+    ...(parked ? { interruptedJobs: parked.count, queuedItems: parked.queued } : {}),
     ...(updated && state.completedJobs ? { completedJobs: state.completedJobs.count } : {}),
     ...(musicSchedule ? { musicSchedule: { intervalMin: state.musicInterval, enabled: state.musicEnabled } } : {}),
     prior: canSwitch ? fallback.version : null,

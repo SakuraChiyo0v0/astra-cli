@@ -58,6 +58,44 @@ export function updateProof(base: Snapshot, version: string) {
 
 const marked = `meta like '%"!_astra"%' escape '!' or meta like '%"!_abandoned"%' escape '!'`
 
+// 只保留一份原地冻结的订阅。多份、无法确认进程退出或已有输出都交由人工核实。
+async function interruptedProof(conn: Conn, generation: number) {
+  const rows = await conn.query<{ id: string; owner: string; meta: string; pid: number; total: number }>(
+    `select * from jobs where (${marked}) and status='interrupted' and kind='subscription'
+      and error='WORKER_ERROR' and done=0 and failed=0 and skipped=0 and total>0 limit 2`)
+  const row = rows[0]
+  if (rows.length !== 1 || !row || !Number.isSafeInteger(row.pid) || row.pid <= 0) return
+  try {
+    process.kill(row.pid, 0)
+    return
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return
+  }
+  try {
+    const meta = JSON.parse(row.meta)
+    const pin = meta?._astra as JobBinding | undefined
+    if (!pin || meta.domain !== 'music' || pin.command !== 'music subscribe run' ||
+        typeof meta.subscriptionId !== 'string' || !meta.subscriptionId ||
+        Object.hasOwn(meta, '_abandoned') || Object.hasOwn(meta, '_dispatch') ||
+        meta._executionNode !== executionNodeId() || pin.generation > generation) return
+    const subscriptions = await conn.query(
+      "select id,kind,target_id,last_job_id from subscriptions where id=? and last_job_id=? and kind in ('liked','artist','playlist','album')",
+      [meta.subscriptionId, row.id])
+    if (subscriptions.length !== 1) return
+    const { preflight } = await import('./domain-jobs.ts')
+    await preflight({ domain: 'music', owner: row.owner, meta }, pin.coreRelease)
+    const items = await conn.query<{ seq: number; status: string; file_path: string | null; error: string | null }>(
+      'select * from job_items where job_id=? order by seq', [row.id])
+    if (items.length !== Number(row.total) || items.some((item, i) =>
+      Number(item.seq) !== i || item.status !== 'queued' || item.file_path !== null || item.error !== null)) return
+    return { count: 1, coreRelease: pin.coreRelease, queued: items.length,
+      pending: hash(JSON.stringify([row.id, pin.version, pin.generation])), digest: hash(JSON.stringify([row, items, subscriptions])) }
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof AstraError && error.code === 'PLUGIN_RESUME_BLOCKED')) return
+    throw error
+  }
+}
+
 // 只证明已关闭且不可重试的记录。原始标记总数不变，任意一条无法核实则整批不出证明。
 async function completedProof(conn: Conn, total: number, generation: number) {
   const digest = createHash('sha256')
@@ -161,11 +199,14 @@ export async function migrationState(generation = 0) {
         bindings.map(({ name, created_at, principal_id }) => [name, created_at, principal_id]),
       ]),
     )
+    const interruptedJobs = generation > 1 && !active && incompatibleJobs && tables.has('job_items')
+      ? await interruptedProof(conn, generation) : undefined
     const completedJobs = generation > 1 && !active && incompatibleJobs && tables.has('job_items')
-      ? await completedProof(conn, incompatibleJobs, generation) : undefined
+      ? await completedProof(conn, incompatibleJobs - (interruptedJobs?.count ?? 0), generation) : undefined
     return {
       active,
       incompatibleJobs,
+      ...(interruptedJobs ? { interruptedJobs } : {}),
       ...(completedJobs ? { completedJobs } : {}),
       scheduleDigest: digest(schedules, bound),
       ...(retainedMusic ? {

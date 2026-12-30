@@ -31,9 +31,9 @@ function prepare(offline?: string) {
     home = join(root, '状态')
   const signature = join(root, 'release-signature.json')
   const upgrade = join(pack, 'upgrade.mjs')
-  const base = join(pack, 'releases', '2.6.1')
+  const base = join(pack, 'releases', '2.6.2')
   mkdirSync(pack)
-  cpSync(resolve('dist/releases/2.6.1'), base, { recursive: true })
+  cpSync(resolve('dist/releases/2.6.2'), base, { recursive: true })
   cpSync(resolve('dist/astra.mjs'), join(pack, 'astra.mjs'))
   const script = readFileSync('deploy/upgrade.mjs', 'utf8')
   assert.ok(script.includes(PREVIEW_ROOT.spki))
@@ -46,11 +46,11 @@ function prepare(offline?: string) {
   const payload = Buffer.from(
     JSON.stringify({
       repository: 'SakuraChiyo0v0/astra-cli',
-      version: '2.6.1',
+      version: '2.6.2',
       assets: {
         'upgrade.mjs': sum(upgrade),
-        'astra-cli-v2.6.1.tar.gz': hash('summary'),
-        'astra-cli-v2.6.1-full.tar.gz': hash('full'),
+        'astra-cli-v2.6.2.tar.gz': hash('summary'),
+        'astra-cli-v2.6.2-full.tar.gz': hash('full'),
         SHA256SUMS: hash('sha'),
       },
       coreTree: hash(names.map((n) => sum(join(base, n)) + '  ' + n + '\n').join('')),
@@ -99,7 +99,7 @@ test('独立升级器校验签名和目标，拒绝陈旧计划，新实例显�
   run(['--accept-plan', hash('stale')], 'UPGRADE_STALE')
   assert.ok(!existsSync(home) && !existsSync(target))
   const result = run(['--accept-plan', plan.planDigest])
-  assert.equal(result.active, '2.6.1')
+  assert.equal(result.active, '2.6.2')
   assert.equal(sum(join(target, 'astra.mjs')), sum(join(pack, 'astra.mjs')))
   const token = sum(join(home, 'token'))
   run(['--dry-run', '--rollback'], 'UPGRADE_INELIGIBLE')
@@ -134,7 +134,7 @@ test('安装目录拒绝链接和重叠路径', (t) => {
 
 // 真实 2.0.0 升级器只认正式签名。新宿主仍用本测试的隔离密钥，绝不改写发行目录。
 if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
-  test('共享只读实例从 0.93.0 经 2.0.0 升到 2.6.1，保留插件收据并可回退', t => {
+  test('共享只读实例从 0.93.0 经 2.0.0 升到 2.6.2，保留插件收据并可回退', t => {
     const previous = resolve(process.env.ASTRA_TEST_PREVIOUS_HOST!)
     const sig = resolve('release/v2.0.0-signature.json')
     const { root, target, home, run, base, pack } = prepare(join(previous, 'plugins'))
@@ -162,8 +162,8 @@ if (process.env.ASTRA_TEST_PREVIOUS_HOST) {
     const saved = readFileSync(stub)
     const opt = [...switches, '--prepare-only']
     run([...opt, '--dry-run'], 'UPGRADE_INELIGIBLE')
-    cpSync(base, join(target, 'releases', '2.6.1'), { recursive: true })
-    for (const [action, expected] of [['', '2.6.1'], ['--rollback', '2.0.0'], ['--resume', '2.6.1']] as const) {
+    cpSync(base, join(target, 'releases', '2.6.2'), { recursive: true })
+    for (const [action, expected] of [['', '2.6.2'], ['--rollback', '2.0.0'], ['--resume', '2.6.2']] as const) {
       const flags = action ? [...opt, action] : opt
       const plan = run([...flags, '--dry-run'])
       assert.equal(plan.prior, '2.0.0')
@@ -309,7 +309,7 @@ for (const [hostDir, oldVersion, digest] of [
         return hash(JSON.stringify(['jobs', 'job_items'].map(table => db.prepare('select * from '+table).all())))
       } finally { db.close() }
     }
-    const saved = bound && jobStamp()
+    let saved = bound && jobStamp()
     const mutate = (sql: string) => {
       const db = jobs()
       try { assert.equal(db.prepare(sql).run(job.id).changes, 1) } finally { db.close() }
@@ -348,8 +348,37 @@ for (const [hostDir, oldVersion, digest] of [
       mutate("update jobs set status='done' where id=?")
       assert.equal(jobStamp(), saved)
     }
-    for(const [flag,expected] of [['','2.6.1'],['--rollback',oldVersion],['--resume','2.6.1']] as const){
+    const extra: string[] = []
+    if (oldVersion === '2.4.0') {
+      const pending = invoke(resolve('tests/fixtures/upgrade-job.ts'), oldVersion, 'park')
+      saved = jobStamp()
+      run(['--updated-plugins','--dry-run'], 'UPGRADE_BLOCKED')
+      extra.push('--retain-interrupted-jobs')
+      const args = ['--updated-plugins', ...extra]
+      const plan = run([...args, '--dry-run'])
+      assert.equal(plan.queuedItems, 2)
+      assert.equal(plan.completedJobs, 1)
+      assert.ok(!JSON.stringify(plan).includes(pending.id))
+      const db = jobs()
+      try {
+        const change = (sql: string) => db.prepare(sql).run(pending.id)
+        change("update job_items set title='modified' where seq=0 and job_id=?")
+        run([...args, '--accept-plan', plan.planDigest], 'UPGRADE_STALE')
+        change("update job_items set title='two', status='failed' where seq=0 and job_id=?")
+        run([...args, '--dry-run'], 'UPGRADE_BLOCKED')
+        change("update job_items set status='queued' where seq=0 and job_id=?")
+        change("update subscriptions set target_id='2' where last_job_id=?")
+        run([...args, '--accept-plan', plan.planDigest], 'UPGRADE_STALE')
+        change("update subscriptions set target_id='1' where last_job_id=?")
+        change('update jobs set pid='+process.pid+' where id=?')
+        run([...args, '--dry-run'], 'UPGRADE_BLOCKED')
+        change('update jobs set pid=2147483646 where id=?')
+      } finally { db.close() }
+      assert.equal(jobStamp(), saved)
+    }
+    for(const [flag,expected] of [['','2.6.2'],['--rollback',oldVersion],['--resume','2.6.2']] as const){
       const args=flag?['--updated-plugins',flag]:['--updated-plugins']
+      args.push(...extra)
       if (bound && flag) {
         mutate("update jobs set title='changed' where id=?")
         run([...args, '--dry-run'], 'UPGRADE_BLOCKED')
@@ -464,7 +493,7 @@ if (process.env.ASTRA_TEST_HOST231 && process.env.ASTRA_TEST_HOST240 && process.
     db.exec("update schedules set interval_min=30 where name='keep'")
     run([...args, '--dry-run'], 'UPGRADE_BLOCKED')
     db.exec("update schedules set interval_min=120 where name='keep'")
-    for (const [mode, version] of [['', '2.6.1'], ['--rollback', '2.6.0'], ['--resume', '2.6.1']] as const) {
+    for (const [mode, version] of [['', '2.6.2'], ['--rollback', '2.6.0'], ['--resume', '2.6.2']] as const) {
       const options = mode ? [...args, mode] : args
       const plan = run([...options, '--dry-run'])
       assert.equal(plan.completedJobs, 1)
