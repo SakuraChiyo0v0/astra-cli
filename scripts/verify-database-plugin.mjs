@@ -121,7 +121,9 @@ try {
   run(['auth','owner-token'])
   const install = ['plugin','install','vrcx',...(signed ? ['--offline',index,'--service-read','allow'] : [])]
   const plan = run([...install,'--dry-run'])
-  assert.deepEqual(plan.addedCommands.sort(), ['vrcx freshness','vrcx friend','vrcx session','vrcx visits'])
+  const expected = ['vrcx freshness','vrcx friend','vrcx session','vrcx visits']
+  if (!signed) expected.push('vrcx monthly','vrcx social')
+  assert.deepEqual(plan.addedCommands.sort(), expected.sort())
   assert.equal(plan.packages.length,1)
   assert.deepEqual(plan.packages[0].permissions, ['database.read:vrcx_sakura_dataset.records','database.read:vrcx_sakura_dataset.changes'])
   assert.ok(plan.needsApproval.length)
@@ -146,6 +148,10 @@ try {
   assert.deepEqual(query('session'),{status:'recorded',gapMinutes:5,visits:3,start:'2026-01-01T23:55:00.000+08:00',
     end:'2026-01-02T00:11:00.000+08:00',elapsedMs:960000,inWorldMs:660000,lastVisitMs:60000})
   assert.equal(query('session','--gap','4').visits,1)
+  if (!signed) {
+    assert.equal(query('monthly','2026-01').inWorldMs,660000)
+    assert.equal(query('social','2026-01').status,'no_matching_records')
+  }
   let service
   if (signed) {
     const access=['plugin','access','reports','personal','--only','vrcx.session']
@@ -217,7 +223,7 @@ try {
   }
   run(['plugin','remove','vrcx'])
   assert.equal(run(install,true).code,'PLUGIN_APPROVAL_REQUIRED')
-  console.log(JSON.stringify({postgres:true,signed,pairing:signed,commands:4,approval:true,identity:true,disabled:true,reenabled:true,removed:true}))
+  console.log(JSON.stringify({postgres:true,signed,pairing:signed,commands:expected.length,approval:true,identity:true,disabled:true,reenabled:true,removed:true}))
 } finally {
   await client?.end()
   if (started || existsSync(join(cluster,'postmaster.pid'))) tool('pg_ctl',['-D',cluster,'-w','-t','30','-m','fast','stop'])

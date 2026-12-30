@@ -89,7 +89,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: SakuraChiyo0v0/astra-plugins
-          ref: 50681691f7afcc5e2637f6214e20fcd02e143956
+          ref: 69f200b51a2eb0cbba952cfd6379e537981d167e
           path: .data/plugin-source
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
