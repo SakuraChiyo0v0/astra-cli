@@ -327,6 +327,9 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return results
 }
 
+// 每轮巡检时间由 scan 事件记录，未变文件的 last_seen 至多每六小时写一次。
+const LAST_SEEN_REFRESH_MS = 6 * 60 * 60 * 1000
+
 /** 只读 size，不读内容 —— 绝大多数文件靠 size 就能排除。 */
 function sizeOf(file: string): number | null {
   try {
@@ -380,13 +383,16 @@ export async function scan(
   let integrityIssueCount = 0
   let orphanCount = 0
   let adopted = 0
+  // PG 的 JSON 时间格式不受 DateStyle 影响，且保留微秒供条件更新核对。SQLite 存的就是 ISO 文本。
+  const lastSeen = db.dialect.name === 'postgres' ? 'to_json(last_seen)' : 'last_seen'
   const adoptedItems: { relPath: string; assetId: string }[] = []
 
   for (const root of targets) {
     const rows = await db.conn.query<{
       id: string; asset_id: string; rel_path: string; size: number | null; hash: string | null
-      dev: string | null; ino: string | null; mtime_ms: number | null; state: string
-    }>('select id, asset_id, rel_path, size, hash, dev, ino, mtime_ms, state from files where root_id = ?', [root.id])
+      dev: string | null; ino: string | null; mtime_ms: number | null; state: string; last_seen: string
+    }>(`select id, asset_id, rel_path, size, hash, dev, ino, mtime_ms, state,
+               ${lastSeen} as last_seen from files where root_id = ?`, [root.id])
       // PG 的 bigint 走 JSON 是**字符串**（size / mtime_ms 都可能），不转成数字的话
       // `row.size === entry.size` 永远为 false —— 表现是每次扫描都全量重算指纹，
       // 实测第二遍 220 秒，比第一遍还慢。这个坑很隐蔽，必须在这里统一转。
@@ -448,7 +454,7 @@ export async function scan(
     const inodeMoves: { entry: WalkEntry; rel: string; row: typeof rows[number] }[] = []
 
     // 第一遍：路径没变的直接认领（顺带把 size / 指纹 / dev-ino-mtime 补齐）
-    const matched: { entry: WalkEntry; rel: string; size: number; row: typeof rows[number] }[] = []
+    const matched: { entry: WalkEntry; rel: string; size: number; row: typeof rows[number]; reuseHash: boolean }[] = []
     for (const entry of files) {
       const base = path.basename(entry.abs)
       if (base.startsWith('.')) continue
@@ -458,8 +464,9 @@ export async function scan(
       const size = entry.size
       const same = byPath.get(rel)
       if (same && retained(same.state)) continue
-      if ((same || MEDIA_EXT.has(path.extname(base).toLowerCase())) &&
-          (!size || !same?.hash || same.size !== size || same.mtime_ms !== entry.mtimeMs)) {
+      const reuseHash = !!same?.hash && same.size === size && same.mtime_ms === entry.mtimeMs &&
+        same.dev === entry.dev && same.ino === entry.ino
+      if ((same || MEDIA_EXT.has(path.extname(base).toLowerCase())) && (!size || !reuseHash)) {
         const reason = await integrityProblem(entry.abs, size)
         if (reason) {
           if (same) seen.add(same.id)
@@ -469,8 +476,15 @@ export async function scan(
         }
       }
       if (same) {
-        matched.push({ entry, rel, size, row: same })
         seen.add(same.id)
+        if (reuseHash && same.state === 'present') {
+          const age = Date.now() - Date.parse(same.last_seen)
+          if (age >= 0 && age < LAST_SEEN_REFRESH_MS) {
+            unchanged += 1
+            continue
+          }
+        }
+        matched.push({ entry, rel, size, row: same, reuseHash })
         continue
       }
       // 仅对未登记路径使用认领白名单，避免将附属文件当成移动目标。
@@ -512,11 +526,11 @@ export async function scan(
       const identity = [item.entry.dev, item.entry.ino, item.entry.mtimeMs]
       // 原来标了 missing、现在原路回来 —— 也要报，否则「丢了又回来」完全静默
       const wasMissing = item.row.state !== 'present'
-      // 时间和大小相同只作为快速路径，不能证明内容完整。
-      if (item.row.hash && item.row.size === item.size && item.row.mtime_ms === item.entry.mtimeMs) {
+      // 两轮巡检可能重叠。保留数据库原始时间精度，避免旧快照再次刷新同一行。
+      if (item.reuseHash) {
         if (!await db.conn.exec(
-          'update files set last_seen = ?, state = ?, dev = ?, ino = ?, mtime_ms = ? where id = ? and root_id = ? and rel_path = ? and state = ? and asset_id = ?',
-          [now, 'present', ...identity, item.row.id, root.id, item.row.rel_path, item.row.state, item.row.asset_id],
+          'update files set last_seen = ?, state = ? where id = ? and root_id = ? and rel_path = ? and state = ? and asset_id = ? and last_seen = ?',
+          [now, 'present', item.row.id, root.id, item.row.rel_path, item.row.state, item.row.asset_id, item.row.last_seen],
         )) return
         unchanged += 1
         if (wasMissing) {

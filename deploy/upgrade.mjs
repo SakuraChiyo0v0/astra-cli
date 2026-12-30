@@ -27,9 +27,14 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 
-const version = '2.6.0',
+const version = '2.6.1',
   prior = '0.93.0'
 // 已签发的 2.x 主程序。原始迁移收据保留，回退只切入口。
+const host260 = {
+  version: '2.6.0',
+  stub: '5ea43b92f0029f889bc35f236db199e865c2be22ce6b5c27ef250eeb51e36063',
+  tree: '17c37e34229e2ef2d4a1f361fca97eda09503f5fba978837dd6dd123342f7d42',
+}
 const host250 = {
   version: '2.5.0',
   stub: 'aa0c58e303776aaa5a1a2c9147294f2901a0d12164f92eb2d84c90d1d5820a42',
@@ -306,6 +311,13 @@ function cli(exe, home, ...args) {
   return doc.data
 }
 const noActivity = { active: 0, incompatibleJobs: 0, scheduleDigest: fingerprint([[], []]), enabled: 0, total: 0 }
+function readProof(file, limit) {
+  const raw = bytes(file, limit)
+  let proof
+  try { proof = JSON.parse(raw) } catch { throw new Problem('UPGRADE_BLOCKED') }
+  check(proof && typeof proof === 'object' && !Array.isArray(proof), 'UPGRADE_BLOCKED')
+  return proof
+}
 // 只接受从原始收据删除一个未绑定调度。证明文件仅在本机读取，不回显命令或身份。
 export function verifyRemoval(proof, baseline, current) {
   const { schedules, bindings, removed } = proof
@@ -510,7 +522,7 @@ function upgrade(args, trial) {
     active = before === doc.stubSha256
   const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
   // 原始收据可能仍为 2.0.0。入口与已保存的回退副本决定直接来源版本。
-  const priorHosts = [host250, host240, host231, host230, host221, host220, host210, host200]
+  const priorHosts = [host260, host250, host240, host231, host230, host221, host220, host210, host200]
   const installed = priorHosts.find(h => h.version === record?.version)
   const fromV2 = Boolean(installed)
   const previousHost = priorHosts.find(h =>
@@ -518,7 +530,7 @@ function upgrade(args, trial) {
   if (fromV2) check(previousHost && previousHost.version >= installed.version, 'UPGRADE_INELIGIBLE')
   const updated = Boolean(opts['updated-plugins'])
   const musicSchedule = Boolean(opts['retain-music-schedule'])
-  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240, host250].includes(previousHost), 'UPGRADE_INELIGIBLE')
+  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240, host250, host260].includes(previousHost), 'UPGRADE_INELIGIBLE')
   const binding = join(plugins, 'upgrade-' + version + '-plugins.json')
   if (updated) check(fromV2 && record.preset === 'full' && !rebind, 'UPGRADE_INELIGIBLE')
   if (!updated && !rebind) check(!stat(binding), 'UPGRADE_BLOCKED')
@@ -626,7 +638,7 @@ function upgrade(args, trial) {
   if (!rebind) {
     const done = state.completedJobs
     check(state.incompatibleJobs === 0 || (
-      updated && ready && [host230, host231, host240, host250].includes(previousHost) &&
+      updated && ready && [host230, host231, host240, host250, host260].includes(previousHost) &&
       done && done.count === state.incompatibleJobs && digest(done.digest)
     ), 'UPGRADE_BLOCKED')
     if (state.incompatibleJobs && done.coreRelease !== previousHost.version) {
@@ -637,7 +649,7 @@ function upgrade(args, trial) {
       while (host !== origin) {
         const priorSeal = join(plugins, 'upgrade-' + host.version + '-plugins.json')
         check(stat(priorSeal)?.isFile(), 'UPGRADE_BLOCKED')
-        const seal = JSON.parse(bytes(priorSeal, 4096))
+        const seal = readProof(priorSeal, 4096)
         const parent = priorHosts.find(h => h.version === seal.prior)
         check(parent && priorHosts.indexOf(parent) > priorHosts.indexOf(host) &&
           priorHosts.indexOf(parent) <= priorHosts.indexOf(origin), 'UPGRADE_BLOCKED')
@@ -649,8 +661,10 @@ function upgrade(args, trial) {
       }
     }
     const current = musicSchedule ? state.baselineWithoutMusic : state.scheduleDigest
-    if (removal) removedSchedule = verifyRemoval(JSON.parse(bytes(removal, 1024 * 1024)), record.scheduleDigest, current)
-    else if (record) check(current === record.scheduleDigest, 'UPGRADE_BLOCKED')
+    if (removal) {
+      safeDir(dirname(removal))
+      removedSchedule = verifyRemoval(readProof(removal, 1024 * 1024), record.scheduleDigest, current)
+    } else if (record) check(current === record.scheduleDigest, 'UPGRADE_BLOCKED')
     if (musicSchedule) {
       check(digest(state.baselineWithoutMusic) &&
         checkup.items.some(i => i.id === 'bili-music-sync' && i.active && i.signedAtSequence >= 6), 'UPGRADE_BLOCKED')

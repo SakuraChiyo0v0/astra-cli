@@ -61,6 +61,110 @@ test('路径没变时全部 unchanged，不产生 moved/missing', async () => {
   }
 })
 
+test('重复扫描保留每轮记录，未变文件到六小时边界才刷新一次', async t => {
+  const { db, root, close } = setup()
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T00:00:00.000Z') })
+  try {
+    await migrate(db)
+    await seed(db, root, 'A/x.flac', 'same')
+    await scan(db)
+    await db.conn.exec('create temp table refreshes (at text)')
+    await db.conn.exec('create temp trigger count_refresh after update on files begin insert into refreshes values (new.last_seen); end')
+    const updates = () => db.conn.query<{ at: string }>('select at from refreshes')
+    t.mock.timers.tick(6 * 60 * 60 * 1000 - 1)
+    assert.equal((await scan(db)).unchanged, 1)
+    assert.equal((await updates()).length, 0)
+    t.mock.timers.tick(1)
+    assert.equal((await scan(db)).unchanged, 1)
+    assert.equal((await updates())[0]?.at, new Date().toISOString())
+    t.mock.timers.tick(1000)
+    assert.equal((await scan(db)).unchanged, 1)
+    assert.equal((await updates()).length, 1)
+    assert.equal((await db.conn.query("select id from events where kind = 'scan'")).length, 4)
+  } finally {
+    await close()
+  }
+})
+
+test('六小时内照常认回文件、修复身份和指纹，内容变化立即入库', async t => {
+  const { db, root, close } = setup()
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-02-01T00:00:00Z') })
+  try {
+    await migrate(db)
+    await seed(db, root, 'A/x.flac', 'same')
+    await scan(db)
+    const read = async () => (await db.conn.query<{
+      state: string; hash: string; ino: string; dev: string; size: number; last_seen: string
+    }>('select state, hash, ino, dev, size, last_seen from files'))[0]!
+    const original = await read()
+    for (const change of ["state = 'missing'", "ino = '-1', hash = 'obsolete'", 'dev = null', 'hash = null']) {
+      t.mock.timers.tick(1000)
+      await db.conn.exec('update files set ' + change)
+      const result = await scan(db)
+      const row = await read()
+      assert.equal(row.last_seen, new Date().toISOString())
+      assert.equal(row.state, 'present')
+      assert.equal(row.ino, original.ino)
+      assert.equal(row.dev, original.dev)
+      assert.equal(row.hash, original.hash)
+      assert.equal(result.moved.length, change.startsWith('state') ? 1 : 0)
+    }
+    t.mock.timers.tick(1000)
+    writeFileSync(path.join(root, 'A/x.flac'), 'changed')
+    await scan(db)
+    const changed = await read()
+    assert.equal(changed.last_seen, new Date().toISOString())
+    assert.equal(changed.size, 7)
+    assert.notEqual(changed.hash, original.hash)
+  } finally {
+    await close()
+  }
+})
+
+test('异常时间和时钟回拨不会让 last_seen 长期停更', async t => {
+  const { db, root, close } = setup()
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T00:00:00Z') })
+  try {
+    await migrate(db)
+    await seed(db, root, 'A/x.flac', 'test')
+    await scan(db)
+    for (const invalid of ['invalid', '2026-01-02T00:00:00Z']) {
+      await db.conn.exec('update files set last_seen = ?', [invalid])
+      await scan(db)
+      const rows = await db.conn.query<{ last_seen: string }>('select last_seen from files')
+      assert.equal(rows[0]!.last_seen, new Date().toISOString())
+    }
+  } finally {
+    await close()
+  }
+})
+
+test('并行扫描已刷新记录时，旧快照不能覆盖新时间', async () => {
+  const { db, root, close } = setup()
+  try {
+    await migrate(db)
+    await seed(db, root, 'A/x.flac', 'test')
+    await scan(db)
+    await db.conn.exec("update files set last_seen = '2000-01-01T00:00:00.000Z'")
+    const exec = db.conn.exec.bind(db.conn)
+    const concurrent = new Date(Date.now() + 1000).toISOString()
+    let raced = false
+    db.conn.exec = async (sql, args) => {
+      if (!raced && /update files set last_seen/i.test(sql)) {
+        raced = true
+        await exec('update files set last_seen = ?', [concurrent])
+      }
+      return exec(sql, args)
+    }
+    await scan(db)
+    assert.ok(raced)
+    const [row] = await db.conn.query<{ last_seen: string }>('select last_seen from files')
+    assert.equal(row?.last_seen, concurrent)
+  } finally {
+    await close()
+  }
+})
+
 test('资产相对路径规范化，旧本机分隔符不造成重复入库或绕过保留保护', async () => {
   const { db, root, close } = setup()
   try {

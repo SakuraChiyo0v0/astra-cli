@@ -279,9 +279,34 @@ async function exercise() {
   assert.ok(!existsSync(join(root, 'bad')))
   step('显式接管后原计划、逻辑实例保持不变，原容器无法抢占，无对外连接或信号')
 }
+// 仅修改上面新建的临时库。让后续 CLI 连接使用非 ISO 日期和非 UTC 时区。
+async function verifyScan() {
+  const media = join(root, 'scan')
+  mkdirSync(media)
+  writeFileSync(join(media, 'sample.flac'), 'fixture')
+  await cli(b, ['lib', 'root', 'add', 'sample', media])
+  assert.equal((await cli(b, 'lib scan --adopt')).adopted, 1)
+  await cli(b, 'lib scan')
+  await sql("alter database postgres set datestyle = 'SQL, DMY'")
+  await sql("alter database postgres set timezone = 'Asia/Shanghai'")
+  const stamp = async () => (await sql("select xmin::text as rev, last_seen > now() - interval '1 hour' as recent from files"))[0]
+  await sql("update files set last_seen = date_trunc('second', now()) - interval '7 hours' + interval '123456 microseconds'")
+  const stale = await stamp()
+  assert.equal(stale.recent, false)
+  assert.equal((await cli(b, 'lib scan')).unchanged, 1)
+  const fresh = await stamp()
+  assert.equal(fresh.recent, true)
+  assert.notEqual(fresh.rev, stale.rev)
+  assert.equal((await cli(b, 'lib scan')).unchanged, 1)
+  assert.deepEqual(await stamp(), fresh)
+  assert.equal((await sql("select count(*)::int as n from events where kind='scan'"))[0].n, 4)
+  assert.ok(!existsSync(join(root, 'bad')))
+  step('微秒精度、非默认日期格式和时区下，过期刷新一次，再扫描只记巡检事件')
+}
 try {
   await init()
   await exercise()
+  await verifyScan()
   console.log(JSON.stringify({ ok: true, count, steps }))
 } catch (e) {
   process.exitCode = 1

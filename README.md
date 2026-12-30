@@ -34,7 +34,9 @@ astra bili info BV1GJ411x7h7
 
 ## 从哪里开始
 
-**[Astra CLI 2.6.0](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.6.0)** 支持把自己的设备设为 MCP 所有者。升级后原有授权保持不变。
+**[Astra CLI 2.6.1](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.6.1)** 减少文件库重复写入。`lib scan` 每轮照常检查变化，未变文件的 `last_seen` 至少间隔 6 小时才刷新。查看最近一次巡检时间请以 `scan` 事件为准。
+
+个人设备仍可按需设为 MCP 所有者。升级后原有授权保持不变。
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |
@@ -156,7 +158,7 @@ SDK 1.4 支持[逐表审批数据库读取权限](docs/plugins.md)。在连接 S
 
 SDK 1.3 支持[跨插件调用与独立状态](docs/plugins.md)。[音乐收藏同步](https://github.com/SakuraChiyo0v0/astra-plugins/blob/main/docs/bili-music-sync.md)可从正式源单独安装。
 
-Astra 2.6.0 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
+Astra 2.6.1 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
 
 | 组件 | 负责什么 |
 | --- | --- |

@@ -176,6 +176,7 @@ export const libCommands: Command[] = [
     },
     notes: [
       '身份三层：rel_path → dev:ino → 内容指纹；都命中不了才认领/报孤儿',
+      '每轮都记录 scan 事件。未变文件的 last_seen 每隔至少 6 小时刷新一次，变更和恢复立即记录',
       '按原路径和文件身份核对回收站，证据不足时保留 missing，不自动补下载',
       '--adopt 适合放进 cron：外部工具写进来的新文件会被自动收编',
     ],
