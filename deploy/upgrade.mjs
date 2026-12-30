@@ -627,7 +627,9 @@ function upgrade(args, trial) {
     if (state.incompatibleJobs && done.coreRelease !== previousHost.version) {
       const origin = priorHosts.find(h => h.version === done.coreRelease)
       check(origin && priorHosts.indexOf(origin) > priorHosts.indexOf(previousHost), 'UPGRADE_BLOCKED')
-      const seal = JSON.parse(bytes(join(plugins, 'upgrade-' + previousHost.version + '-plugins.json'), 4096))
+      const priorSeal = join(plugins, 'upgrade-' + previousHost.version + '-plugins.json')
+      check(stat(priorSeal)?.isFile(), 'UPGRADE_BLOCKED')
+      const seal = JSON.parse(bytes(priorSeal, 4096))
       verifyPriorJobs(seal, done, record,
         fingerprint({ ...settings, version: previousHost.version, coreTree: previousHost.tree }), origin.version)
       check(hash(bytes(join(plugins, 'entry-' + origin.version + '.mjs'), 4096)) === origin.stub)
