@@ -40,6 +40,9 @@ astra mcp pair laptop --days 90 --yes
 ## 核对与断开
 
 - 客户端只注册 `astra_help` 和 `astra_run` 两个工具。`astra_help` 传空对象返回领域与命令总数，用 `query` 搜关键词、`offset` 翻页，每页 10 条。输入完整命令名可看全部参数。
+- 不知道命令名时，可用中文短句。装有对应插件时，“我收藏了哪些世界”优先列出 `vr favorites`，“最近去过的地图”优先列出 `vrcx visits`，“GitHub 收藏”优先列出 `github library`。要找写操作，可带上“添加”“移除”“同步”等动作。搜索只列候选，排序不保证命令只读。执行前按完整命令名核对参数和确认要求。
+- “我在 VRChat 一共收藏了多少个世界？”可先查 `astra_help`。支持 `--count` 时用 `vr favorites --type world --count`，仅在成功且 `complete: true` 时报告 `uniqueTotal`。去掉 `--count` 查看列表。`total` 保留收藏记录数。VR 2.2/2.3 自动翻页，含普通及 VRC+ 地图，需按完整列表的 `favoriteId` 去重。
+- VR 插件 2.1.2 的 `vr favorites --type world` 只读取一页。可报告本次返回多少条，无法据此确认账号总数。分组 `count` 缺失时会补零，不要把它们求和当作总数，也不要据此判断某个世界未收藏。
 - 调用 `astra_run`，传 `{"command":"auth whoami"}`，应看到 `identity.kind` 为 `owner`，`mcp.service` 是对应设备。审计记录保留设备名。
 - 目录只排除隐藏命令和 `mcp serve`。新插件启用后自动可见。缺命令时比对 `version`、`plugin list`、`plugin doctor` 和确切命令的帮助。服务与 CLI 应指向同一实例、版本和插件目录。
 - 用 `astra mcp unpair laptop` 核对目标，`astra mcp unpair laptop --yes` 解除绑定并撤销令牌。下次请求返回 HTTP 401，已启动任务保持原状态。可用 `astra mcp devices` 查看历史令牌状态。

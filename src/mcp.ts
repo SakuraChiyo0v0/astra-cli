@@ -65,11 +65,17 @@ export function tools(
   caller: { id: string; tokenId: string }, shutdown?: AbortSignal,
 ) {
   const pool = commands.filter(callable)
+  // VR 2.2/2.3 已自动翻页，首次支持 vrcPlusWorld。旧版没有显式的统计选项。
+  const favorites = pool.find(c => c.name === 'vr favorites')
+  const options = favorites?.options
+  const unpagedFavorites = !options?.count && !options?.offset &&
+    !options?.type?.description.includes('vrcPlusWorld') ? favorites : undefined
+  const favoritesScope = 'vr favorites 的 total 只表示本次返回条数，不能据此确认账号总数或断定未收藏。'
   const server = new McpServer({ name: 'astra', version })
   server.registerTool(
     'astra_help',
     {
-      description: 'NAS Astra 命令发现。留空列领域，关键词（如抖音、收藏）查命令，完整命令名查参数。',
+      description: 'NAS Astra 命令发现。留空列领域，输入关键词或中文短句（如我收藏了哪些世界）优先找查询命令。要找写操作可带添加、删除等动作。完整命令名查参数。',
       inputSchema: { query: z.string().max(100).optional(), offset: z.number().int().nonnegative().optional() },
       annotations: { readOnlyHint: true },
     },
@@ -78,7 +84,10 @@ export function tools(
   server.registerTool(
     'astra_run',
     {
-      description: '以本机所有者身份执行 NAS Astra 命令。command 例如 douyin collects，args 按 argv 分项。写入、删除、授权等操作需先核实目标与授权。',
+      description: '以本机所有者身份执行 NAS Astra 命令。command 例如 douyin collects，args 按 argv 分项。写入、删除、授权等操作需先核实目标与授权。' +
+        (unpagedFavorites ? favoritesScope : options?.count
+          ? '问 VRChat 世界收藏总数用 vr favorites --type world --count，complete 为 true 时按 uniqueTotal 回答，total 是收藏记录数。'
+          : favorites && !options?.offset ? 'vr favorites 自动翻页，world 包含 VRC+。按 favoriteId 去重统计世界，total 是记录数。' : ''),
       inputSchema: {
         command: z.string().max(80),
         args: z.array(z.string().max(32768)).max(512).optional(),
@@ -111,6 +120,7 @@ export function tools(
         )
         if ((command === 'db ping' || command.startsWith('lib ')) && result.data) delete result.data.url
         if (command === 'douyin whoami' && result.data) delete result.data.file
+        if (result.ok && c === unpagedFavorites) result.warnings = [...(result.warnings ?? []), favoritesScope]
         return reply(result, !result.ok)
       } catch {
         return reply({ error: '调用中断或结果过大，请先核对任务状态' }, true)

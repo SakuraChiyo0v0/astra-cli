@@ -34,7 +34,7 @@ astra bili info BV1GJ411x7h7
 
 ## 从哪里开始
 
-**[Astra CLI 2.7.1](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.7.1)** 面向个人使用。配对后，所有公开业务和管理命令都能通过 MCP 使用，插件启用后自动可见。
+**[Astra CLI 2.7.2](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.7.2)** 面向个人使用。配对后，所有公开业务和管理命令都能通过 MCP 使用，插件启用后自动可见。
 
 **升级须知**　旧服务令牌不会自动获得所有者权限。请在本机用 `astra mcp devices` 核对设备，再按[迁移说明](docs/MCP.md#从旧版迁移)沿用自己的令牌。旧 Bot 和多用户授权已停用。
 
@@ -158,7 +158,7 @@ SDK 1.4 支持[逐表审批数据库读取权限](docs/plugins.md)。在连接 S
 
 SDK 1.3 支持[跨插件调用与独立状态](docs/plugins.md)。[音乐收藏同步](https://github.com/SakuraChiyo0v0/astra-plugins/blob/main/docs/bili-music-sync.md)可从正式源单独安装。
 
-Astra 2.7.1 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
+Astra 2.7.2 完整包附带的离线插件集（`stable-3`）提供 **340 条业务命令**。在线更新后，用 `astra help` 查看当前实例的命令。帮助页从插件清单生成，执行时只加载目标插件和它的依赖。
 
 | 组件 | 负责什么 |
 | --- | --- |

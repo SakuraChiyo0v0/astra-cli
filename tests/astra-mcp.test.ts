@@ -47,6 +47,59 @@ test('MCP exposes only two tools, refuses subcommand changes', async () => {
   }
 })
 
+test('只为公开且不支持翻页的 vr favorites 提示本次返回范围', async () => {
+  const favorites = cmd('vr favorites')
+  for (const c of [favorites, { ...favorites, hidden: true },
+    { ...favorites, options: { type: { type: 'string' as const, description: 'world（默认）/ vrcPlusWorld / avatar / friend' } } },
+    { ...favorites, options: { count: { type: 'boolean' as const, description: '统计' } } },
+    { ...favorites, options: { offset: { type: 'string' as const, description: '起点' } } }, cmd('vr world')]) {
+    const server = tools('test', [c], async () => null, 'invalid', {id:'test',tokenId:'12345678'})
+    const client = new Client({ name: 'test', version: '1' })
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    await server.connect(b)
+    await client.connect(a)
+    try {
+      const run = (await client.listTools()).tools.find(t => t.name === 'astra_run')
+      assert.equal(run?.description?.includes('vr favorites 的 total 只表示本次返回条数'), c === favorites)
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  }
+})
+
+test('astra_help 只在当前公开目录发现外部插件，查询不执行命令', async () => {
+  // vrcx 1.1.0 的公开描述。旧版兼容测试树没有这个插件。
+  const visits = {
+    ...cmd('vrcx visits'), summary: 'VRCX-Sakura 最近访问的世界及推算离开时间',
+    usage: 'astra vrcx visits [--limit 10] [--owner usr_xxx]',
+  }
+  const commands = [
+    { ...visits, name: 'hidden worker', hidden: true },
+    { ...visits, name: 'mcp serve' },
+    { ...cmd('beatsaver search'), summary: '按歌名搜地图，返回游戏里输入的码' },
+    visits,
+  ]
+  const server = tools('test', commands, async () => assert.fail('帮助不应执行路由'), 'invalid',
+    { id: 'test', tokenId: '12345678' })
+  const client = new Client({ name: 'test', version: '1' })
+  const [left, right] = InMemoryTransport.createLinkedPair()
+  await server.connect(right)
+  await client.connect(left)
+  try {
+    for (const query of ['世界访问', '最近去过的地图', '我上次去过的那个地图叫什么？', 'VRC 世界访问记录']) {
+      const result = await client.callTool({ name: 'astra_help', arguments: { query } })
+      assert.equal(result.isError, false)
+      const found = JSON.parse((result.content as { text: string }[])[0]!.text)
+      assert.deepEqual(found, { total: 1, matches: [[visits.name, visits.summary]] }, query)
+    }
+    assert.deepEqual(discover([], '世界访问'), { total: 0, matches: [], next: undefined })
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
 test('本机和已配对设备都能查看所有历史资产', async () => {
   const { openDatabase } = await import('../src/core/db/index.ts')
   const { stats } = await import('../src/core/db/library.ts')
