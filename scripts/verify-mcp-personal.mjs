@@ -63,6 +63,16 @@ try {
   }
   try {
     assert.equal((await call('astra_help', {})).count, all.length)
+    const names = []
+    let offset = 0
+    do {
+      const page = await call('astra_help', { query: '*', offset })
+      assert.equal(page.total, all.length)
+      names.push(...page.matches.map(([name]) => name))
+      assert.ok(page.next === undefined || page.next > offset)
+      offset = page.next
+    } while (offset !== undefined)
+    assert.deepEqual(names, all.map(c => c.name))
     for (const c of all) {
       const help = await call('astra_help', { query: c.name })
       assert.deepEqual(help, commands.find(item=>item.command===c.name))

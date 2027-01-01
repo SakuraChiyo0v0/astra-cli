@@ -34,6 +34,87 @@
       }
     },
     {
+      "command": "baidu fetch",
+      "summary": "百度网盘分享转存并下载到 NAS，自动分批",
+      "usage": "astra baidu fetch <任务名> <目录名>",
+      "options": {
+        "--dedup": "按网盘摘要和长度仅下载一份"
+      },
+      "notes": [
+        "将分享文本和提取码放入 stdin。任务名用英文、数字、短横线或下划线，目录名为新建的单层目录。",
+        "用 baidu status 查看结果。默认保留目录结构，--dedup 仅影响 NAS 下载清单。"
+      ]
+    },
+    {
+      "command": "baidu save",
+      "summary": "百度网盘转存分享，只保存到网盘",
+      "usage": "astra baidu save <任务名> <目录名>",
+      "options": {
+        "--dedup": "按网盘摘要和长度仅下载一份"
+      },
+      "notes": [
+        "将分享文本和提取码放入 stdin。任务名用英文、数字、短横线或下划线，目录名为新建的单层目录。",
+        "用 baidu status 查看结果。默认保留目录结构，--dedup 仅影响 NAS 下载清单。"
+      ]
+    },
+    {
+      "command": "baidu download",
+      "summary": "下载已转存的百度网盘任务到 NAS",
+      "usage": "astra baidu download <任务名>",
+      "options": {},
+      "notes": [
+        "需要在服务端配置 panbatch。查询已有网盘目录、直接下载单个文件用 cloud ls/get --drive baidu。"
+      ]
+    },
+    {
+      "command": "baidu status",
+      "summary": "查询百度网盘下载进度、保存路径和错误",
+      "usage": "astra baidu status <任务名>",
+      "options": {},
+      "notes": [
+        "需要在服务端配置 panbatch。查询已有网盘目录、直接下载单个文件用 cloud ls/get --drive baidu。"
+      ]
+    },
+    {
+      "command": "baidu files",
+      "summary": "分页查看百度网盘任务文件清单和失败项",
+      "usage": "astra baidu files <任务名>",
+      "options": {
+        "--offset <value>": "起始位置，默认 0",
+        "--failed": "只返回失败路径"
+      },
+      "notes": [
+        "需要在服务端配置 panbatch。查询已有网盘目录、直接下载单个文件用 cloud ls/get --drive baidu。"
+      ]
+    },
+    {
+      "command": "baidu resume",
+      "summary": "续跑百度网盘任务，保留断点",
+      "usage": "astra baidu resume <任务名>",
+      "options": {},
+      "notes": [
+        "需要在服务端配置 panbatch。查询已有网盘目录、直接下载单个文件用 cloud ls/get --drive baidu。"
+      ]
+    },
+    {
+      "command": "baidu list",
+      "summary": "列出百度网盘批量转存与下载任务",
+      "usage": "astra baidu list",
+      "options": {},
+      "notes": [
+        "需要在服务端配置 panbatch。查询已有网盘目录、直接下载单个文件用 cloud ls/get --drive baidu。"
+      ]
+    },
+    {
+      "command": "baidu check",
+      "summary": "检查百度网盘登录和 NAS 目录权限",
+      "usage": "astra baidu check",
+      "options": {},
+      "notes": [
+        "需要在服务端配置 panbatch。查询已有网盘目录、直接下载单个文件用 cloud ls/get --drive baidu。"
+      ]
+    },
+    {
       "command": "job legacy",
       "summary": "核验历史任务的原版执行器，确认后仅用原版本恢复该任务",
       "usage": "astra job legacy <完整任务 ID> [--confirm <完整任务 ID>]",

@@ -1,0 +1,9 @@
+[Unit]
+Description=Astra panbatch request
+After=docker.service
+[Service]
+ExecStart=/usr/bin/docker exec -i -u hermes hermes python3 -IB /opt/data/bin/astra-pan.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=45

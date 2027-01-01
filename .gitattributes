@@ -19,3 +19,4 @@ tests/fixtures/** -text
 *.md text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+deploy/panbatch/** text eol=lf

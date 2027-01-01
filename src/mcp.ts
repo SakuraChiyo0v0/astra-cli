@@ -75,7 +75,7 @@ export function tools(
   server.registerTool(
     'astra_help',
     {
-      description: 'NAS Astra 命令发现。留空列领域，输入关键词或中文短句（如我收藏了哪些世界）优先找查询命令。要找写操作可带添加、删除等动作。完整命令名查参数。',
+      description: 'NAS Astra 命令发现。留空列领域，* 分页列出所有公开命令，输入关键词或中文短句（如我收藏了哪些世界）优先找查询命令。要找写操作可带添加、删除等动作。完整命令名查参数。',
       inputSchema: { query: z.string().max(100).optional(), offset: z.number().int().nonnegative().optional() },
       annotations: { readOnlyHint: true },
     },

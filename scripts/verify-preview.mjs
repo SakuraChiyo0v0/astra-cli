@@ -52,7 +52,7 @@ function verifyRelease(home, values) {
   run('auth', 'owner-token')
   const astra = run('version').version
   const initial = run('help').commands.length
-  assert.equal(initial, 69)
+  assert.equal(initial, 77)
   assert.deepEqual(run('plugin', 'list').items, [])
   const index = run('plugin', 'search', 'beatsaver', ...source)
   if (values.online) assert.equal(index.source, 'stable')

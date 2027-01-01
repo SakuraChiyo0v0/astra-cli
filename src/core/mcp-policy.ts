@@ -96,7 +96,7 @@ export function discover(pool: Command[], query = '', offset = 0) {
   if (!q) return { domains: [...new Set(pool.map(c => c.name.split(' ')[0]))], count: pool.length }
   const exact = pool.find(c => c.name === q)
   if (exact) return describeCommand(exact)
-  const found = search(pool, q)
+  const found = q === '*' ? pool : search(pool, q)
   return {
     total: found.length,
     matches: found.slice(offset, offset + 10).map(c => [c.name, c.summary]),

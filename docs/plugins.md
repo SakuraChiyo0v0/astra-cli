@@ -21,16 +21,16 @@ astra plugin info steam
 
 ## 选择功能
 
-下表是 2.7.2 宿主搭配完整离线包 stable-3 的公开命令数。在线签名索引可能包含更多包。
+下表是 2.8.0 宿主搭配完整离线包 stable-3 的公开命令数。在线签名索引可能包含更多包。
 
 | 空白实例 | 公开命令 | 用途 |
 |---|---:|---|
-| 核心 | 69 | 身份、配置、数据、调度、任务、MCP、插件管理 |
-| `--preset maps` | 72 | BeatSaver |
-| `--preset video` | 121 | Bilibili、媒体处理和分 P、画质库 |
-| `--preset desktop` | 251 | 常用桌面组合 |
-| `--preset nas` | 237 | 常用 NAS 组合 |
-| `--preset full` | 409 | 核心及 340 条业务命令 |
+| 核心 | 77 | 身份、配置、数据、调度、任务、MCP、插件管理 |
+| `--preset maps` | 80 | BeatSaver |
+| `--preset video` | 129 | Bilibili、媒体处理和分 P、画质库 |
+| `--preset desktop` | 259 | 常用桌面组合 |
+| `--preset nas` | 245 | 常用 NAS 组合 |
+| `--preset full` | 417 | 核心及 340 条业务命令 |
 
 预设只补缺失项，已安装插件保留当前版本和开关。`plugin search` 显示本次索引的预设。`cloud` 必须有 `quark`，`media` 在没有 `device` 时仍可做本地媒体处理。`bili-media` 是 `bili` 的硬依赖，安装时一并解析。查看反向依赖用 `plugin info <id>`。
 
