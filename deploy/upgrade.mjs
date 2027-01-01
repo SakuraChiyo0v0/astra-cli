@@ -105,8 +105,8 @@ const trustedPrior = {
   tree: '987b33996d3a1f57e036f935b0c155f4c2a398da67ec833872a1e59c7c1a4ea8',
 }
 const issuer = {
-  keyId: 'b4b6bceb96f8b0280a3c445d8126c158d23c9d238d1e7a4d9290679455bbacde',
-  spki: 'MCowBQYDK2VwAyEAxv53Le2R7KEya8vaYMnnqfrTPe5eXIZAYXjS+y3j9sI=',
+  keyId: '737ae75bf435a3e8c60bb59145b5b5bfbdc39ed3e242e7268bbce09015b367ed',
+  spki: 'MCowBQYDK2VwAyEArxjOP2KZcVMsqKROl3o4J4lS0Aq3XzdDxqA525gT+l8=',
 }
 const self = fileURLToPath(import.meta.url),
   source = dirname(self)

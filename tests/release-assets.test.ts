@@ -123,7 +123,7 @@ async function plugin(id: string) {
   return { file, ref, bytes }
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, version = '2.0.0') {
   const root = mkdtempSync(join(tmpdir(), 'astra-release-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const plugins = join(root, '离线 插件'),
@@ -148,11 +148,10 @@ async function fixture(t: TestContext) {
     put(join(plugins, 'SHA256SUMS'), rows(contents))
   }
   index()
-  const version = '2.0.0'
   const dist = join(root, 'dist')
   const host = join(dist, 'releases', version)
   const stub =
-    "#!/usr/bin/env node\n// astra 2.0.0\nglobalThis.__astraEntry = import.meta.url\nawait import('./releases/2.0.0/astra.mjs')\n"
+    `#!/usr/bin/env node\n// astra ${version}\nglobalThis.__astraEntry = import.meta.url\nawait import('./releases/${version}/astra.mjs')\n`
   const tree = {
     'astra.mjs': Buffer.from('import "./chunks/chunk-ABCD1234.mjs"\n'),
     'legacy.json': Buffer.from(JSON.stringify([{ name: 'auth' }, { name: 'schedule' }])),
@@ -380,4 +379,12 @@ test('四个资产分别核对，拒绝替换升级脚本、错配两包、额�
   await release(f.root, f.plugins, dir)
   signDiff({ [full]: readFileSync(join(dir, full)) })
   await assert.rejects(verify, /宿主内容不同/)
+})
+
+test('从 2.8.0 起不接受插件签发者为 CLI 新包签名', async t => {
+  const f = await fixture(t, '2.8.0')
+  const payload = await release(f.root, f.plugins, f.destination)
+  const signature = join(f.destination, 'release-signature.json')
+  put(signature, envelope(payload))
+  await assert.rejects(verifyRelease(f.root, f.destination, signature), /发行签名无效/)
 })
