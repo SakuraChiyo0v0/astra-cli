@@ -1,0 +1,11 @@
+[Unit]
+Description=Astra panbatch local socket
+RequiresMountsFor=/volume1/docker/astra/home
+[Socket]
+ListenStream=/volume1/docker/astra/home/.panbatch.sock
+SocketUser=1000
+SocketMode=0600
+Accept=yes
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

@@ -10,6 +10,7 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { baiduCommands } from './core/baidu.ts'
 import { AstraError, toAstraError } from './core/errors.ts'
 import { failResult, okResult, writeJson } from './core/output.ts'
 import { describeCommand, parseCommandArgs, type Command } from './core/command.ts'
@@ -414,6 +415,7 @@ const auditCmd: Command = {
 /** core 自带的顶层命令：不属于任何领域，总是在。 */
 const CORE_COMMANDS: Command[] = [
   ...deviceCommands,
+  ...baiduCommands(),
   {
     name:'job legacy',summary:'核验历史任务的原版执行器，确认后仅用原版本恢复该任务',
     usage:'astra job legacy <完整任务 ID> [--confirm <完整任务 ID>]',
