@@ -58,19 +58,57 @@ export function updateProof(base: Snapshot, version: string) {
 
 const marked = `meta like '%"!_astra"%' escape '!' or meta like '%"!_abandoned"%' escape '!'`
 
+function workerExited(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+// 仅冻结最后一次整批失败、无输出的 B 站订阅。保留原宿主绑定，不在升级时重试。
+async function failedBiliProof(conn: Conn, generation: number) {
+  const rows = await conn.query<{ id: string; owner: string; meta: string; pid: number; total: number }>(
+    `select * from jobs where (${marked}) and status='failed' and kind='subscribe'
+      and done=0 and skipped=0 and failed=total and total>0 limit 2`)
+  const row = rows[0]
+  if (rows.length !== 1 || !row || !workerExited(row.pid)) return
+  try {
+    const meta = JSON.parse(row.meta)
+    const pin = meta?._astra as JobBinding | undefined
+    if (!pin || meta.domain !== 'bili' || pin.command !== 'bili subscribe run' ||
+        typeof meta.subscriptionId !== 'string' || !meta.subscriptionId ||
+        Object.hasOwn(meta, '_abandoned') || Object.hasOwn(meta, '_dispatch') ||
+        meta._executionNode !== executionNodeId() || pin.generation > generation ||
+        typeof pin.coreRelease !== 'string' || !/^\d+\.\d+\.\d+$/.test(pin.coreRelease)) return
+    const subscriptions = await conn.query(
+      "select id,kind,target_id,last_job_id from subscriptions where id=? and last_job_id=? and kind='bili-season'",
+      [meta.subscriptionId, row.id])
+    if (subscriptions.length !== 1) return
+    const { preflight } = await import('./binding.ts')
+    await preflight({ domain: 'bili', owner: row.owner, meta }, pin.coreRelease)
+    const items = await conn.query<{ seq: number; status: string; file_path: string | null; error: string | null }>(
+      'select * from job_items where job_id=? order by seq', [row.id])
+    if (items.length !== Number(row.total) || items.some((item, i) =>
+      Number(item.seq) !== i || item.status !== 'failed' || item.file_path !== null || !item.error)) return
+    return { count: 1, coreRelease: pin.coreRelease, failed: items.length,
+      pending: hash(JSON.stringify([row.id, pin.version, pin.generation])), digest: hash(JSON.stringify([row, items, subscriptions])) }
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof AstraError && error.code === 'PLUGIN_RESUME_BLOCKED')) return
+    throw error
+  }
+}
+
 // 只保留一份原地冻结的订阅。多份、无法确认进程退出或已有输出都交由人工核实。
 async function interruptedProof(conn: Conn, generation: number) {
   const rows = await conn.query<{ id: string; owner: string; meta: string; pid: number; total: number }>(
     `select * from jobs where (${marked}) and status='interrupted' and kind='subscription'
       and error='WORKER_ERROR' and done=0 and failed=0 and skipped=0 and total>0 limit 2`)
   const row = rows[0]
-  if (rows.length !== 1 || !row || !Number.isSafeInteger(row.pid) || row.pid <= 0) return
-  try {
-    process.kill(row.pid, 0)
-    return
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return
-  }
+  if (rows.length !== 1 || !row) return
+  if (!workerExited(row.pid)) return
   try {
     const meta = JSON.parse(row.meta)
     const pin = meta?._astra as JobBinding | undefined
@@ -148,8 +186,8 @@ export async function migrationState(generation = 0) {
   try {
     const schema =
       dialect.name === 'sqlite'
-        ? "select name from sqlite_master where type='table' and name in ('jobs','job_items','schedules','astra_schedule_bindings')"
-        : "select table_name as name from information_schema.tables where table_schema=current_schema() and table_name in ('jobs','job_items','schedules','astra_schedule_bindings')"
+        ? "select name from sqlite_master where type='table' and name in ('jobs','job_items','subscriptions','schedules','astra_schedule_bindings')"
+        : "select table_name as name from information_schema.tables where table_schema=current_schema() and table_name in ('jobs','job_items','subscriptions','schedules','astra_schedule_bindings')"
     const tables = new Set((await conn.query<{ name: string }>(schema)).map((t) => t.name))
     let active = 0,
       incompatibleJobs = 0
@@ -201,12 +239,15 @@ export async function migrationState(generation = 0) {
     )
     const interruptedJobs = generation > 1 && !active && incompatibleJobs && tables.has('job_items')
       ? await interruptedProof(conn, generation) : undefined
+    const failedBili = generation > 1 && !active && incompatibleJobs && tables.has('job_items') && tables.has('subscriptions')
+      ? await failedBiliProof(conn, generation) : undefined
     const completedJobs = generation > 1 && !active && incompatibleJobs && tables.has('job_items')
-      ? await completedProof(conn, incompatibleJobs - (interruptedJobs?.count ?? 0), generation) : undefined
+      ? await completedProof(conn, incompatibleJobs - (interruptedJobs?.count ?? 0) - (failedBili?.count ?? 0), generation) : undefined
     return {
       active,
       incompatibleJobs,
       ...(interruptedJobs ? { interruptedJobs } : {}),
+      ...(failedBili ? { failedBili } : {}),
       ...(completedJobs ? { completedJobs } : {}),
       scheduleDigest: digest(schedules, bound),
       ...(retainedMusic ? {
