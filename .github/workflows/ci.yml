@@ -73,7 +73,7 @@ jobs:
           signed_version="$(node -p 'require("./release/cli-payload.json").version')"
           node scripts/release.mjs "$plugins" rebuilt > built.json
           sha256sum built.json
-          if [[ "$version" == 2.8.0 || "$version" == "$signed_version" ]]; then
+          if [[ "$version" == 2.8.1 || "$version" == "$signed_version" ]]; then
             cmp built.json release/cli-payload.json
             if [[ -f release/release-signature.json ]]; then
               node scripts/verify-release.mjs rebuilt release/release-signature.json
@@ -127,7 +127,7 @@ jobs:
           mkdir prior
           tar -xzf prior.tar.gz -C prior
           node scripts/verify-retain.mjs prior.tar.gz dist "$RUNNER_TEMP/local-packages/index.json"
-      - name: 正式 2.0.0、2.3.x 至 2.7.2 实例升级、入口回退与签名插件查询
+      - name: 正式 2.0.0、2.3.x 至 2.8.0 实例升级、入口回退与签名插件查询
         run: |
           set -euo pipefail
           curl --fail --location --retry 3 --proto '=https' https://github.com/SakuraChiyo0v0/astra-cli/releases/download/v2.0.0/astra-cli-v2.0.0-full.tar.gz -o previous.tar.gz
@@ -148,7 +148,7 @@ jobs:
           echo "c4351b68b2f008163f3807593f5fc7810ae6ba0f5525c25015bd9d5fbfa1751c  host220.tar.gz" | sha256sum -c
           mkdir "$RUNNER_TEMP/astra-host/host220"
           tar -xzf host220.tar.gz -C "$RUNNER_TEMP/astra-host/host220"
-          for version in 2.3.0 2.3.1 2.4.0 2.5.0 2.6.0 2.6.1 2.6.2 2.7.0 2.7.1 2.7.2; do
+          for version in 2.3.0 2.3.1 2.4.0 2.5.0 2.6.0 2.6.1 2.6.2 2.7.0 2.7.1 2.7.2 2.8.0; do
             origin="https://github.com/SakuraChiyo0v0/astra-cli/releases/download/v$version"
             folder="$RUNNER_TEMP/astra-host/host${version//./}"
             curl --fail --location --retry 3 --proto '=https' "$origin/astra-cli-v$version-full.tar.gz" -o "host-$version.tar.gz"
@@ -156,6 +156,8 @@ jobs:
               echo "4f04258b8eac7c682ada5061685b7660f3213fcd4fb4c15c21f4f30d2c5ae5e3  host-2.3.0.tar.gz" | sha256sum -c
             elif [[ "$version" == 2.4.0 ]]; then
               echo "e0386b9ca7dc04a67eee30297737ca55a0b60ee41f83429ef94a4ace7ee45302  host-2.4.0.tar.gz" | sha256sum -c
+            elif [[ "$version" == 2.8.0 ]]; then
+              echo "a36c97826c26fb6978342d4b20f55e97080b6c4e19c152e8139ed5fedd2dc380  host-2.8.0.tar.gz" | sha256sum -c
             elif [[ "$version" == 2.7.2 ]]; then
               echo "bd68a2e490bd8dc7cb01326cebb4033be241ff92330c5f258021b95c38b7b076  host-2.7.2.tar.gz" | sha256sum -c
             elif [[ "$version" == 2.7.1 ]]; then
@@ -185,6 +187,7 @@ jobs:
           ASTRA_TEST_HOST260="$RUNNER_TEMP/astra-host/host260" \
           ASTRA_TEST_HOST261="$RUNNER_TEMP/astra-host/host261" \
           ASTRA_TEST_HOST262="$RUNNER_TEMP/astra-host/host262" \
+          ASTRA_TEST_HOST280="$RUNNER_TEMP/astra-host/host280" \
           ASTRA_TEST_HOST272="$RUNNER_TEMP/astra-host/host272" \
           ASTRA_TEST_HOST271="$RUNNER_TEMP/astra-host/host271" \
           ASTRA_TEST_HOST270="$RUNNER_TEMP/astra-host/host270" node --test tests/upgrade.test.ts
@@ -206,7 +209,7 @@ jobs:
           set -euo pipefail
           version="$(node -p 'require("./package.json").version')"
           signed_version="$(node -p 'require("./release/cli-payload.json").version')"
-          if [[ -f release/release-signature.json && ( "$version" == 2.8.0 || "$version" == "$signed_version" ) ]]; then
+          if [[ -f release/release-signature.json && ( "$version" == 2.8.1 || "$version" == "$signed_version" ) ]]; then
             node scripts/fetch-stable.mjs stable-offline
             node scripts/release.mjs stable-offline rebuilt
             node scripts/verify-upgrade.mjs rebuilt release/release-signature.json prior.tar.gz
