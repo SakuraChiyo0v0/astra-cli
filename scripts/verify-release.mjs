@@ -9,6 +9,8 @@ import { gunzipSync } from 'node:zlib'
 import { extract } from 'tar-stream'
 import { z } from 'zod'
 import { decode, digest, hash, readLocal } from '../src/core/plugins/format.ts'
+import semver from 'semver'
+import { CLI_ROOT } from './cli-root.ts'
 import { PREVIEW_ROOT } from '../src/core/plugins/preview-root.ts'
 import {
   archive,
@@ -38,11 +40,13 @@ function signedPayload(bytes, version) {
   const box = decode(bytes, envelope, '发行签名')
   const raw = Buffer.from(box.signed, 'base64')
   const sig = Buffer.from(box.signature, 'base64')
-  const der = Buffer.from(PREVIEW_ROOT.spki, 'base64')
+  // 使用本地源码版本选择公钥，不能由待验签的文件指定信任根。
+  const issuer = semver.lt(version, '2.8.0') ? PREVIEW_ROOT : CLI_ROOT
+  const der = Buffer.from(issuer.spki, 'base64')
   const key = createPublicKey({ key: der, format: 'der', type: 'spki' })
   requireValid(
-    box.keyId === PREVIEW_ROOT.keyId &&
-      hash(der) === PREVIEW_ROOT.keyId &&
+    box.keyId === issuer.keyId &&
+      hash(der) === issuer.keyId &&
       raw.toString('base64') === box.signed &&
       sig.length === 64 &&
       sig.toString('base64') === box.signature &&

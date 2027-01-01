@@ -17,7 +17,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { PREVIEW_ROOT } from '../src/core/plugins/preview-root.ts'
+import { CLI_ROOT } from '../scripts/cli-root.ts'
 
 const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
 const sum = (name: string) => hash(readFileSync(name))
@@ -36,10 +36,10 @@ function prepare(offline?: string) {
   cpSync(resolve('dist/releases/2.8.0'), base, { recursive: true })
   cpSync(resolve('dist/astra.mjs'), join(pack, 'astra.mjs'))
   const script = readFileSync('deploy/upgrade.mjs', 'utf8')
-  assert.ok(script.includes(PREVIEW_ROOT.spki))
+  assert.ok(script.includes(CLI_ROOT.spki))
   writeFileSync(
     upgrade,
-    script.replace(PREVIEW_ROOT.spki, der.toString('base64')).replace(PREVIEW_ROOT.keyId, hash(der)),
+    script.replace(CLI_ROOT.spki, der.toString('base64')).replace(CLI_ROOT.keyId, hash(der)),
   )
   if (offline) cpSync(offline, join(pack, 'plugins'), { recursive: true })
   const names = ['astra.mjs', 'legacy.json', ...readdirSync(join(base, 'chunks')).map((n) => 'chunks/' + n)].sort()

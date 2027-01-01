@@ -34,9 +34,9 @@ astra bili info BV1GJ411x7h7
 
 ## 从哪里开始
 
-开发版新增[百度网盘批量任务和 MCP 全量命令发现](docs/MCP.md#命令清单和百度网盘)。
+本版新增[百度网盘批量任务和 MCP 全量命令发现](docs/MCP.md#命令清单和百度网盘)。
 
-**[Astra CLI 2.7.2](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.7.2)** 面向个人使用。配对后，所有公开业务和管理命令都能通过 MCP 使用，插件启用后自动可见。
+**[Astra CLI 2.8.0](https://github.com/SakuraChiyo0v0/astra-cli/releases/tag/v2.8.0)** 面向个人使用。配对后，所有公开业务和管理命令都能通过 MCP 使用，插件启用后自动可见。
 
 **升级须知**　旧服务令牌不会自动获得所有者权限。请在本机用 `astra mcp devices` 核对设备，再按[迁移说明](docs/MCP.md#从旧版迁移)沿用自己的令牌。旧 Bot 和多用户授权已停用。
 
