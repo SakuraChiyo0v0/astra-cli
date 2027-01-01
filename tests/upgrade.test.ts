@@ -267,6 +267,7 @@ for (const [hostDir, oldVersion, digest, via262] of [
     function invoke(file:string,...args:string[]) {
       const proc=spawnSync(process.execPath,[file,...args],{encoding:'utf8',windowsHide:true,timeout:60000,
         env:{...env,HOME:root,USERPROFILE:root,ASTRA_HOME:home}})
+      assert.ok(proc.stdout, proc.error?.message ?? ('升级测试子进程未输出 JSON，退出码 '+proc.status+'，信号 '+proc.signal))
       const result=JSON.parse(proc.stdout)
       assert.ok(!proc.status && result.ok,result.error?.code)
       return result.data
