@@ -27,9 +27,14 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 
-const version = '2.8.1',
+const version = '2.8.2',
   prior = '0.93.0'
 // 已签发的 2.x 主程序。原始迁移收据保留，回退只切入口。
+const host281 = {
+  version: '2.8.1',
+  stub: 'f492012a2f7072c6335cbd6cdf07e6f3cbfd0351308504e3e5a7e0e1bcd323a5',
+  tree: '96e30e35114e00c914fcde5f87c1f4d3d328d07b0a1383cfe9897c5033b047a1',
+}
 const host280 = {
   version: '2.8.0',
   stub: '009dc9fb7077d3e534ab047f9b31439da17d63404ac886b0e0ed6635aa019771',
@@ -567,7 +572,7 @@ function upgrade(args, trial) {
     active = before === doc.stubSha256
   const record = stat(receipt) ? JSON.parse(bytes(receipt, 65536)) : undefined
   // 原始收据可能仍为 2.0.0。入口与已保存的回退副本决定直接来源版本。
-  const priorHosts = [host280, host272, host271, host270, host262, host261, host260, host250, host240, host231, host230, host221, host220, host210, host200]
+  const priorHosts = [host281, host280, host272, host271, host270, host262, host261, host260, host250, host240, host231, host230, host221, host220, host210, host200]
   const installed = priorHosts.find(h => h.version === record?.version)
   const fromV2 = Boolean(installed)
   const previousHost = priorHosts.find(h =>
@@ -575,7 +580,7 @@ function upgrade(args, trial) {
   if (fromV2) check(previousHost && previousHost.version >= installed.version, 'UPGRADE_INELIGIBLE')
   const updated = Boolean(opts['updated-plugins'])
   const musicSchedule = Boolean(opts['retain-music-schedule'])
-  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240, host250, host260, host261, host262, host270, host271, host272, host280].includes(previousHost), 'UPGRADE_INELIGIBLE')
+  if (musicSchedule) check(updated && [host220, host221, host230, host231, host240, host250, host260, host261, host262, host270, host271, host272, host280, host281].includes(previousHost), 'UPGRADE_INELIGIBLE')
   const binding = join(plugins, 'upgrade-' + version + '-plugins.json')
   if (updated) check(fromV2 && record.preset === 'full' && !rebind, 'UPGRADE_INELIGIBLE')
   if (!updated && !rebind) check(!stat(binding), 'UPGRADE_BLOCKED')
@@ -613,7 +618,7 @@ function upgrade(args, trial) {
   const setupDigest = fingerprint(settings)
   // 历史签发收据按原字段顺序验算，原字段不再影响新安装或新授权。
   function priorSetup(host) {
-    if (host === host270 || host === host271 || host === host272 || host === host280) return fingerprint({ ...settings, version: host.version, coreTree: host.tree })
+    if (host === host270 || host === host271 || host === host272 || host === host280 || host === host281) return fingerprint({ ...settings, version: host.version, coreTree: host.tree })
     check(['allow', 'deny'].includes(record.policy), 'UPGRADE_INELIGIBLE')
     return fingerprint({
       version: host.version, targetKey, legacy, preset, policy: record.policy,
@@ -697,7 +702,7 @@ function upgrade(args, trial) {
   if (!rebind) {
     const done = state.completedJobs
     check(state.incompatibleJobs === 0 || (
-      updated && ready && [host230, host231, host240, host250, host260, host261, host262, host270, host271, host272, host280].includes(previousHost) &&
+      updated && ready && [host230, host231, host240, host250, host260, host261, host262, host270, host271, host272, host280, host281].includes(previousHost) &&
       (done?.count ?? 0) + (parked?.count ?? 0) + (failedBili?.count ?? 0) === state.incompatibleJobs && (!done || digest(done.digest))
     ), 'UPGRADE_BLOCKED')
     // 中断任务和已完成任务可能各自来自不同版本。逐个核对原始版本至今的所有收据。

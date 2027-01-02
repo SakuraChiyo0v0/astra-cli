@@ -16,9 +16,18 @@ import type { CommandContext } from '../src/core/command.ts'
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')
 const der = publicKey.export({ format: 'der', type: 'spki' })
 const root = { keyId: hash(der), spki: der.toString('base64') }
+const next = generateKeyPairSync('ed25519')
+const nextDer = next.publicKey.export({ format: 'der', type: 'spki' })
+const nextRoot = { keyId: hash(nextDer), spki: nextDer.toString('base64') }
 const issuer = new URL('../src/core/plugins/preview-root.ts', import.meta.url).href
 const hook = registerHooks({
   load(url, context, next) {
+    if (url.endsWith('/core/plugins/plugin-root.ts')) {
+      const mod = next(url, context)
+      const source = String(mod.source).replace(/keyId: '[^']+'/, "keyId: '" + nextRoot.keyId + "'")
+        .replace(/spki: '[^']+'/, "spki: '" + nextRoot.spki + "'")
+      return { ...mod, source }
+    }
     if (url !== issuer) return next(url, context)
     return { format: 'module', shortCircuit: true, source: 'export const PREVIEW_ROOT=' + JSON.stringify(root) }
   },
@@ -90,7 +99,7 @@ async function build(version: string, dependencies: Record<string, string> = {})
 const first = await build('1.0.0')
 const second = await build('1.1.0')
 const issued = Date.now() - 10000
-function signed(sequence: number, revoked: string[] = [], patch: Record<string, unknown> = {}) {
+function signed(sequence: number, revoked: string[] = [], patch: Record<string, unknown> = {}, wrongIssuer = false) {
   const raw = Buffer.from(
     JSON.stringify({
       repository,
@@ -104,14 +113,26 @@ function signed(sequence: number, revoked: string[] = [], patch: Record<string, 
       ...patch,
     }),
   )
-  const signature = sign(null, Buffer.concat([Buffer.from('astra-plugin-index/v2\n'), raw]), privateKey)
+  const migrated = (sequence >= (patch.channel === 'stable' ? 15 : 3)) !== wrongIssuer
+  const signature = sign(null, Buffer.concat([Buffer.from('astra-plugin-index/v2\n'), raw]), migrated ? next.privateKey : privateKey)
   return JSON.stringify({
     schemaVersion: 2,
-    keyId: root.keyId,
+    keyId: migrated ? nextRoot.keyId : root.keyId,
     signed: raw.toString('base64'),
     signature: signature.toString('base64'),
   })
 }
+test('插件密钥切换按通道划分历史边界，拒绝交叉签发', async () => {
+  const { verifyOfficialIndex } = await import('../src/core/plugins/registry.ts')
+  for (const [channel, start] of [['stable', 15], ['preview', 3]] as const) {
+    for (const sequence of [start - 1, start]) {
+      const index = (wrong: boolean) => Buffer.from(signed(sequence, [], { channel }, wrong))
+      assert.equal(verifyOfficialIndex(index(false), Date.now()).sequence, sequence)
+      assert.throws(() => verifyOfficialIndex(index(true), null), { code: 'PLUGIN_SIGNATURE' })
+    }
+  }
+})
+
 function setup() {
   const tmp = mkdtempSync(join(tmpdir(), 'astra-preview-'))
   const offline = join(tmp, 'media')

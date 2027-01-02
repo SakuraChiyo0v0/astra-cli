@@ -20,6 +20,7 @@ import {
   refSchema,
 } from './format.ts'
 import { locations, type Installed } from './state.ts'
+import { PLUGIN_ROOT, pluginIssuer } from './plugin-root.ts'
 import { PREVIEW_ROOT } from './preview-root.ts'
 import { publishDirectory, storageError } from './storage.ts'
 
@@ -111,6 +112,15 @@ function unique(packages: PluginRef[]) {
 }
 
 /** 验证原始载荷字节，不对收到的 JSON 做重新序列化。CLI 信任根只来自构建。 */
+export function verifyOfficialIndex(bytes: Buffer, now: number | null) {
+  if (bytes.length > maxIndex) integrity('插件索引超限')
+  const box = decode(bytes, envelope, '签名索引')
+  const issuer = box.keyId === PLUGIN_ROOT.keyId ? PLUGIN_ROOT : PREVIEW_ROOT
+  const doc = verifyIndex(bytes, issuer, now)
+  if (doc.keyId !== pluginIssuer(doc.channel, doc.sequence).keyId) signatureError()
+  return doc
+}
+
 export function verifyIndex(
   bytes: Buffer,
   issuer: Readonly<{ keyId: string; spki: string }>,
@@ -204,7 +214,7 @@ export function knownIndex(): SignedIndex | undefined {
       .sort()
       .at(-1)
     if (!last) return
-    const doc = verifyIndex(readLocal(inside(root, last, 'index.json'), maxIndex), PREVIEW_ROOT, null)
+    const doc = verifyOfficialIndex(readLocal(inside(root, last, 'index.json'), maxIndex), null)
     if (doc.sequence !== Number(last)) integrity('索引序号与缓存目录不一致')
     return doc
   } catch (e) {
@@ -217,7 +227,7 @@ export function knownIndex(): SignedIndex | undefined {
 export function cachedStable(sequence: number) {
   const dir = String(sequence).padStart(10, '0')
   const bytes = readLocal(inside(journal(), dir, 'index.json'), maxIndex)
-  const doc = verifyIndex(bytes, PREVIEW_ROOT, null)
+  const doc = verifyOfficialIndex(bytes, null)
   if (doc.sequence !== sequence || doc.channel !== 'stable') integrity('缺少对应的正式签名索引')
   // 发行清单绑定整个签名文件，历史连续性校验使用签名内的正文摘要。
   return { ...doc, fileSha256: hash(bytes) }
@@ -362,7 +372,7 @@ export async function openIndex(offline: unknown, dryRun: boolean, signal: Abort
       typeof offline === 'string'
         ? readLocal(inside(offline, 'index.json'), maxIndex)
         : await getBytes(indexURL + '?t=' + Math.floor(Date.now() / 1000), maxIndex, signal)
-    const doc = verifyIndex(bytes, PREVIEW_ROOT, Date.now())
+    const doc = verifyOfficialIndex(bytes, Date.now())
     if (!offline && doc.channel !== 'stable') integrity('线上仅接受正式通道索引')
     observe(doc, bytes, dryRun)
     return {

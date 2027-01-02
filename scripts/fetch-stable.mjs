@@ -1,10 +1,9 @@
-/** 从固定的公开 Release 重建 2.8.1 离线源。无令牌，不追踪可变分支。 */
+/** 从固定的公开 Release 重建 2.8.2 离线源。无令牌，不追踪可变分支。 */
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { hash } from '../src/core/plugins/format.ts'
-import { PREVIEW_ROOT } from '../src/core/plugins/preview-root.ts'
-import { getBytes, verifyIndex } from '../src/core/plugins/registry.ts'
+import { getBytes, verifyOfficialIndex } from '../src/core/plugins/registry.ts'
 import { checkPlugins, directory, exact, maxArchive, reportFailure, requireValid, versionAt } from './release.mjs'
 
 const tag = 'stable-3'
@@ -29,13 +28,13 @@ async function asset(name, size, expected) {
 
 async function download(destination) {
   const version = versionAt(resolve(import.meta.dirname, '..'))
-  requireValid(version === '2.8.1', '需要为当前版本确定插件批次')
+  requireValid(version === '2.8.2', '需要为当前版本确定插件批次')
   if (existsSync(destination)) exact(readdirSync(directory(destination)), [], '输出目录')
   const [index, checksums] = await Promise.all([
     asset('index.json', 36659, indexSha256),
     asset('SHA256SUMS', 2457, sumsSha256),
   ])
-  const doc = verifyIndex(index, PREVIEW_ROOT, Date.now())
+  const doc = verifyOfficialIndex(index, Date.now())
   requireValid(doc.sequence === 3 && doc.channel === 'stable', '插件发布批次不符')
   const refs = new Map(
     doc.packages
