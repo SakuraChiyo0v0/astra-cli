@@ -5,7 +5,7 @@ import semver from 'semver'
 import { AstraError, invalidInput } from '../errors.ts'
 import { readLocal } from './format.ts'
 import type { PackageInfo } from './package.ts'
-import { PREVIEW_ROOT } from './preview-root.ts'
+import { PLUGIN_ROOT, pluginIssuer } from './plugin-root.ts'
 import { cachedStable, checkPin, type Registry } from './registry.ts'
 import { locations, type Installed } from './state.ts'
 import { storageError } from './storage.ts'
@@ -24,7 +24,7 @@ export async function confirmPlan(reasons: string[], signal: AbortSignal) {
 }
 
 // 与当前实例和内置发行公钥绑定。策略含义变化时递增版本，旧选择不会自动扩大。
-const policy = JSON.stringify({ version: 1, channel: 'stable', keyId: PREVIEW_ROOT.keyId })
+const policy = JSON.stringify({ version: 2, channel: 'stable', keyId: PLUGIN_ROOT.keyId })
 const file = () => join(locations().root, 'owner-trust.json')
 
 export function personalMode() {
@@ -56,7 +56,7 @@ export function configureTrust(value: string) {
     return {
       mode: active ? 'official' : 'strict',
       channel: 'stable',
-      keyId: PREVIEW_ROOT.keyId,
+      keyId: PLUGIN_ROOT.keyId,
       effect: active
         ? '已信任官方原生域以宿主权限运行。新增敏感能力仍需确认。'
         : '官方原生域需逐包确认。切换模式只影响后续操作，已安装的包和授权不变。',
@@ -71,7 +71,8 @@ export function configureTrust(value: string) {
 
 // 只接受宿主已经验签的正式索引。开发目录、预览包和旧签名批次不参与。
 export function official(index: Pick<Registry, 'source' | 'keyId' | 'sequence'> | undefined) {
-  return index?.source === 'stable' && index.keyId === PREVIEW_ROOT.keyId && (index.sequence ?? 0) >= 3
+  return index?.source === 'stable' && index.sequence !== undefined && index.sequence >= 3 &&
+    index.keyId === pluginIssuer('stable', index.sequence).keyId
 }
 
 type Graph = { pins: Map<string, Installed>; metadata: Map<string, PackageInfo> }

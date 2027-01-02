@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PLUGIN_ROOT } from '../src/core/plugins/plugin-root.ts'
 import { PREVIEW_ROOT } from '../src/core/plugins/preview-root.ts'
 import { personalMode, configureTrust, canRenew, official } from '../src/core/plugins/personal.ts'
 import type { Installed } from '../src/core/plugins/state.ts'
@@ -17,6 +18,9 @@ test('个人模式默认关闭，按实例固定官方正式源，损坏时不�
     assert.equal(configureTrust('official').mode, 'official')
     assert.ok(personalMode())
     assert.ok(official(stable))
+    assert.ok(!official({ ...stable, sequence: 15 }))
+    assert.ok(!official({ ...stable, sequence: 14, keyId: PLUGIN_ROOT.keyId }))
+    assert.ok(official({ ...stable, sequence: 15, keyId: PLUGIN_ROOT.keyId }))
     assert.ok(!official({ ...stable, source: 'preview' }))
     assert.ok(!official({ ...stable, source: 'local' }))
     assert.ok(!official({ ...stable, keyId: '0'.repeat(64) }))

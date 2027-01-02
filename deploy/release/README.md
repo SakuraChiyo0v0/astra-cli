@@ -1,6 +1,6 @@
 # NAS 签发和发布 Astra CLI
 
-自 2.8.0 起，CLI 发布使用独立的 Ed25519 密钥。用独立可信渠道确认维护者给出的指纹，再核对 scripts/cli-root.ts 和 deploy/upgrade.mjs。旧的 CLI 发行物仍按其对应版本核验。插件索引仍用 src/core/plugins/preview-root.ts。本次切换没有旧密钥的交叉签名，首次升级不能只依赖下载包内的公钥。
+自 2.8.0 起，CLI 发布使用独立的 Ed25519 密钥。用独立可信渠道确认维护者给出的指纹，再核对 scripts/cli-root.ts 和 deploy/upgrade.mjs。旧的 CLI 发行物仍按其对应版本核验。插件索引从 stable-15 起用 src/core/plugins/plugin-root.ts，旧批次仍用 src/core/plugins/preview-root.ts。本次切换没有旧密钥的交叉签名，首次升级不能只依赖下载包内的公钥。
 
 ## 边界
 

@@ -9,8 +9,7 @@ import { pack } from 'tar-stream'
 import semver from 'semver'
 import { hash, readLocal, trustedDomains } from '../src/core/plugins/format.ts'
 import { unpack } from '../src/core/plugins/package.ts'
-import { PREVIEW_ROOT } from '../src/core/plugins/preview-root.ts'
-import { applicable, verifyIndex } from '../src/core/plugins/registry.ts'
+import { applicable, verifyOfficialIndex } from '../src/core/plugins/registry.ts'
 
 export const repository = 'SakuraChiyo0v0/astra-cli'
 export const maxArchive = 64 * 1024 * 1024
@@ -208,7 +207,7 @@ function activePackages(doc, version) {
 export async function checkPlugins(files, version, now = Date.now()) {
   const bytes = files.get('index.json')
   requireValid(bytes, '缺少签名索引')
-  const doc = verifyIndex(bytes, PREVIEW_ROOT, now)
+  const doc = verifyOfficialIndex(bytes, now)
   const active = activePackages(doc, version)
   const inputs = new Map([['index.json', bytes]])
   for (const ref of active) {

@@ -68,33 +68,47 @@ function workerExited(pid: number) {
   }
 }
 
-// 仅冻结最后一次整批失败、无输出的 B 站订阅。保留原宿主绑定，不在升级时重试。
+// 同一合集的前一次失败只在升级器可用既有收据逐字核实时保留。绝不改写订阅或派发任务。
 async function failedBiliProof(conn: Conn, generation: number) {
-  const rows = await conn.query<{ id: string; owner: string; meta: string; pid: number; total: number }>(
+  const rows = await conn.query<{ id: string; owner: string; meta: string; pid: number; total: number; created_at: string; updated_at: string }>(
     `select * from jobs where (${marked}) and status='failed' and kind='subscribe'
-      and done=0 and skipped=0 and failed=total and total>0 limit 2`)
-  const row = rows[0]
-  if (rows.length !== 1 || !row || !workerExited(row.pid)) return
+      and done=0 and skipped=0 and failed=total and total>0 order by created_at desc, id desc limit 3`)
+  const latest = rows[0]
+  if (!latest || rows.length > 2) return
+  const proofs = []
+  let subscription: string | undefined
   try {
-    const meta = JSON.parse(row.meta)
-    const pin = meta?._astra as JobBinding | undefined
-    if (!pin || meta.domain !== 'bili' || pin.command !== 'bili subscribe run' ||
-        typeof meta.subscriptionId !== 'string' || !meta.subscriptionId ||
-        Object.hasOwn(meta, '_abandoned') || Object.hasOwn(meta, '_dispatch') ||
-        meta._executionNode !== executionNodeId() || pin.generation > generation ||
-        typeof pin.coreRelease !== 'string' || !/^\d+\.\d+\.\d+$/.test(pin.coreRelease)) return
-    const subscriptions = await conn.query(
-      "select id,kind,target_id,last_job_id from subscriptions where id=? and last_job_id=? and kind='bili-season'",
-      [meta.subscriptionId, row.id])
-    if (subscriptions.length !== 1) return
-    const { preflight } = await import('./binding.ts')
-    await preflight({ domain: 'bili', owner: row.owner, meta }, pin.coreRelease)
-    const items = await conn.query<{ seq: number; status: string; file_path: string | null; error: string | null }>(
-      'select * from job_items where job_id=? order by seq', [row.id])
-    if (items.length !== Number(row.total) || items.some((item, i) =>
-      Number(item.seq) !== i || item.status !== 'failed' || item.file_path !== null || !item.error)) return
-    return { count: 1, coreRelease: pin.coreRelease, failed: items.length,
-      pending: hash(JSON.stringify([row.id, pin.version, pin.generation])), digest: hash(JSON.stringify([row, items, subscriptions])) }
+    for (const row of rows) {
+      if (!workerExited(row.pid) || row.owner !== latest.owner ||
+          (row !== latest && !(Date.parse(row.updated_at) < Date.parse(latest.created_at)))) return
+      const meta = JSON.parse(row.meta)
+      const pin = meta?._astra as JobBinding | undefined
+      if (!pin || meta.domain !== 'bili' || pin.command !== 'bili subscribe run' ||
+          typeof meta.subscriptionId !== 'string' || !meta.subscriptionId ||
+          Object.hasOwn(meta, '_abandoned') || Object.hasOwn(meta, '_dispatch') ||
+          meta._executionNode !== executionNodeId() || pin.generation > generation ||
+          typeof pin.coreRelease !== 'string' || !/^\d+\.\d+\.\d+$/.test(pin.coreRelease)) return
+      subscription ??= meta.subscriptionId
+      if (meta.subscriptionId !== subscription) return
+      const subscriptions = await conn.query(
+        "select id,kind,target_id,last_job_id from subscriptions where id=? and last_job_id=? and kind='bili-season'",
+        [meta.subscriptionId, latest.id])
+      if (subscriptions.length !== 1) return
+      const { preflight } = await import('./binding.ts')
+      await preflight({ domain: 'bili', owner: row.owner, meta }, pin.coreRelease)
+      const items = await conn.query<{ seq: number; status: string; file_path: string | null; error: string | null }>(
+        'select * from job_items where job_id=? order by seq', [row.id])
+      if (items.length !== Number(row.total) || items.some((item, i) =>
+        Number(item.seq) !== i || item.status !== 'failed' || item.file_path !== null || !item.error)) return
+      // 当前指针必须指向最新失败。此前的指针必须能复现上一版保存的完整摘要。
+      const atFailure = subscriptions.map(item => ({ ...item, last_job_id: row.id }))
+      proofs.push({ count: 1, coreRelease: pin.coreRelease, failed: items.length,
+        pending: hash(JSON.stringify([row.id, pin.version, pin.generation])),
+        digest: hash(JSON.stringify([row, items, atFailure])) })
+    }
+    const [current, earlier] = proofs
+    if (!current || earlier?.coreRelease === current.coreRelease) return
+    return { current, earlier }
   } catch (error) {
     if (error instanceof SyntaxError || (error instanceof AstraError && error.code === 'PLUGIN_RESUME_BLOCKED')) return
     throw error
@@ -239,15 +253,16 @@ export async function migrationState(generation = 0) {
     )
     const interruptedJobs = generation > 1 && !active && incompatibleJobs && tables.has('job_items')
       ? await interruptedProof(conn, generation) : undefined
-    const failedBili = generation > 1 && !active && incompatibleJobs && tables.has('job_items') && tables.has('subscriptions')
+    const failures = generation > 1 && !active && incompatibleJobs && tables.has('job_items') && tables.has('subscriptions')
       ? await failedBiliProof(conn, generation) : undefined
     const completedJobs = generation > 1 && !active && incompatibleJobs && tables.has('job_items')
-      ? await completedProof(conn, incompatibleJobs - (interruptedJobs?.count ?? 0) - (failedBili?.count ?? 0), generation) : undefined
+      ? await completedProof(conn, incompatibleJobs - (interruptedJobs?.count ?? 0) - (failures ? (failures.earlier ? 2 : 1) : 0), generation) : undefined
     return {
       active,
       incompatibleJobs,
       ...(interruptedJobs ? { interruptedJobs } : {}),
-      ...(failedBili ? { failedBili } : {}),
+      ...(failures ? { failedBili: failures.current } : {}),
+      ...(failures?.earlier ? { earlierBili: failures.earlier } : {}),
       ...(completedJobs ? { completedJobs } : {}),
       scheduleDigest: digest(schedules, bound),
       ...(retainedMusic ? {
