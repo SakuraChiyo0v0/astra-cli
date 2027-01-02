@@ -21,7 +21,7 @@ astra plugin info steam
 
 ## 选择功能
 
-下表是 2.8.4 宿主搭配完整离线包 stable-3 的公开命令数。在线签名索引可能包含更多包。
+下表是 2.8.5 宿主搭配完整离线包 stable-3 的公开命令数。在线签名索引可能包含更多包。
 
 | 空白实例 | 公开命令 | 用途 |
 |---|---:|---|
@@ -169,6 +169,22 @@ node scripts/verify-database-plugin.mjs .data/build/core/astra.mjs ../astra-plug
 # 验证已配对设备的访问时传入含 index.json 和正式 vrcx 包的已签名目录
 node scripts/verify-database-plugin.mjs .data/build/core/astra.mjs ../stable-7
 ```
+
+### 为 storage 绑定独立的只读目录库
+
+从 Astra 2.8.5 和 storage 0.1.3 起支持。完整宿主包附带的 stable-3 不含此插件。先完成宿主升级和回退演练，再从现行签发者的正式插件源单独安装。
+
+多节点共享 ASTRA_HOME 时，把连接文件放在共享状态目录之外，仅向需要使用目录的低权限节点挂载文件和 socket。审批与查询使用该节点里的同一 CLI。未挂载节点仍能使用其它命令和调度，其 plugin doctor 会显示 storage 不可用。迁移前请在具备完整授权的运行环境核对所有插件和原执行节点。
+
+需要包含此功能的宿主、有效的官方 stable 签名索引和目录 v2。仅凭版本号、开发索引、旧授权或本地重新打包不能启用这条路径。身份、设备和普通读表插件继续使用原库。目录库不可用时，storage 查询失败，宿主不会用主库重试。
+
+1. 单独准备 PostgreSQL 16 目录实例与专用登录。只给数据库 CONNECT、storage 模式 USAGE、storage.allowed_scope() EXECUTE 和 storage.search、storage.locations、storage.coverage 三表 SELECT，不授转授权。若授权工具同时授予 storage.policy 视图，请单独撤销。角色设置 `NOINHERIT` 和 `default_transaction_read_only=on`，不得有角色成员关系或管理权限，不能拥有数据库、模式、用户表或访问序列和底表。撤销数据库、目录模式、授权函数和投影面向 PUBLIC 的权限。启用原版三表行级安全策略，确认登录名和角色 OID 在目录中只绑定到指定 scope。
+2. 在宿主运行环境设置 `ASTRA_STORAGE_READER_FILE`，值为本地私有 JSON 文件的规范绝对路径。要求普通单链接文件，不得经符号链接。Linux 下文件归宿主运行用户或 root，模式 0400 或 0600，建议放在受保护的私有目录只读挂载。Windows 隔离测试要求所有者及唯一 ACL 主体均为当前用户。不要将文件放在仓库、同步目录或可下载目录中。
+3. 文件只接受字符串 `host`、`database`、`reader`、`scope`、`password` 和整数 `port`。口令由部署端单独提供，不复用主库凭据。Linux 优先将独立实例的私有 Unix socket 目录挂到宿主，`host` 写该目录的规范绝对路径，禁止组和其他用户写入。使用 TCP 时填服务器 DNS 名并额外提供字符串 `ca`，内容为专用 CA 的单张 PEM 证书，必须通过证书链和主机名校验。仅 Windows 隔离测试允许不带 CA 的 IPv4 本机回环。不能传 URL、驱动选项或自定义 SQL。
+4. 在与服务一致的配置下用本机文件 owner 执行 `astra plugin install storage --dry-run`，核对正式源、包摘要、三表权限和批准标识。独立核对部署目标后，用 `astra plugin install storage --accept-plan <本次的 planDigest>` 确认。离线使用正式签名包时两步都带相同的 `--offline <签名目录>`。更换包、端点、数据库、登录、scope 或 CA 需重新批准，单独轮换口令不改变批准标识。刷新签名索引后若发现撤销或到期，目录命令不可用。旧未签包请先移除。
+5. 环境变量或挂载变更后重载受影响的宿主。用 `astra plugin info storage` 核对批准状态，然后在已配对设备上用 `astra_help` 和 `astra_run` 实查。仅有批准记录无法证明数据库可用。若拒绝读取，检查文件权限、签名有效期、角色授权、范围和策略版本。需要停止访问时禁用或移除插件，管理员同时撤销数据库授权并结束存量连接。
+
+批准标识不含口令，也不包含集群系统标识。部署端需要在接入前和恢复后独立确认实例身份、socket 挂载或专用 CA 与服务端证书。保持公钥和吊销校验，勿将未审核的同进程原生插件当作隔离代码运行。[验收与限制](归档/2027-01-02%20独立目录读取.md)列出了复核步骤。
 
 ## SDK 与独立发包
 

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { hash } from '../src/core/plugins/format.ts'
-import { verifyIndex, checkHistory, applicable, getBytes } from '../src/core/plugins/registry.ts'
+import { verifyIndex, checkHistory, applicable, getBytes, checkPin, checkHistoricalPin } from '../src/core/plugins/registry.ts'
 import { PREVIEW_ROOT } from '../src/core/plugins/preview-root.ts'
 
 const pair = generateKeyPairSync('ed25519')
@@ -46,6 +46,26 @@ function encode(doc: unknown) {
   )
 }
 const verified = (doc: unknown) => verifyIndex(encode(doc), issuer, now)
+test('目录锁定包仍需有效 stable 索引，更新索引吊销立即生效', () => {
+  const ts = Date.now()
+  const pack = { ...ref, id: 'storage', url: ref.url.replaceAll('example', 'storage') }
+  const known = verifyIndex(encode({
+    ...draft, sequence: 16, channel: 'stable', packages: [pack],
+    issuedAt: new Date(ts - 1000).toISOString(), expiresAt: new Date(ts + 60000).toISOString(),
+  }), issuer, ts)
+  const { id, version, sha256, files } = known.packages[0]!
+  assert.ok(files)
+  const pin = { id, version, sha256, files, enabled: true, signedAtSequence: known.sequence }
+  checkPin(pin, '2.8.5', { known })
+  const expired = { ...known, expiresAt: new Date(0).toISOString() }
+  checkHistoricalPin(pin, '2.8.5', expired)
+  assert.throws(() => checkHistoricalPin(pin, '2.8.5', { ...expired, sequence: 17 }))
+  assert.throws(() => checkHistoricalPin(pin, '2.8.5', { ...expired, revoked: [sha256] }))
+  assert.throws(() => checkHistoricalPin(pin, '2.8.5', { ...expired, channel: 'preview' }))
+  assert.throws(() => checkPin({ ...pin, signedAtSequence: 14 }, '2.8.5', { known: { ...known, sequence: 14 } }))
+  for (const change of [{ channel: 'preview' as const }, { revoked: [sha256] }, { expiresAt: new Date(0).toISOString() }])
+    assert.throws(() => checkPin(pin, '2.8.5', { known: { ...known, ...change } }))
+})
 test('官方索引验签拒绝换钥、内容被改、过期和错误来源', () => {
   const signed = encode(draft)
   assert.equal(verifyIndex(signed, issuer, now).sequence, 3)

@@ -2,7 +2,7 @@ import semver from 'semver'
 import { AstraError } from '../errors.ts'
 import type { Command } from '../command.ts'
 import { pluginContext } from './context.ts'
-import { permissionKey, ownerReader } from './permissions.ts'
+import { approved, ownerReader } from './permissions.ts'
 import { currentIdentity } from '../identity.ts'
 import { isOwner } from '../auth.ts'
 import { allowsCall } from './format.ts'
@@ -44,7 +44,7 @@ export function checkGraph(body: Body, metadata: Map<string, PackageInfo>, block
         return reason
       }
     }
-    if (info.manifest.permissions && body.permissionApprovals?.[id] !== permissionKey(pins.get(id)!, info.manifest)) {
+    if (info.manifest.permissions && !approved(pins.get(id)!, info.manifest, body.permissionApprovals?.[id])) {
       const message = '缺少当前包的读取授权，请预览并确认安装'
       blocked.set(id, message)
       return message
@@ -144,7 +144,7 @@ export function pluginCommands(base: Snapshot, host: Host, { metadata, blocked }
             return executeDomain(bundle,name,ctx)
           }
           const database = info.manifest.permissions
-            ? ownerReader(base, pin, info.manifest, ctx.signal) : undefined
+            ? ownerReader(base, pin, info.manifest, ctx.signal, host.version) : undefined
           const { plugin, libraries } = await bundle.load()
           const context = pluginContext(ctx, info.manifest.capabilities)
           if (database) context.services.database = database
