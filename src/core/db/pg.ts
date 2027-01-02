@@ -90,9 +90,9 @@ export class PgConn implements Conn {
   private readonly pool: pg.Pool
   private readonly dialect = pgDialect
 
-  constructor(url: string) {
+  constructor(target: string | pg.ClientConfig) {
     this.pool = new pg.Pool({
-      connectionString: url,
+      ...(typeof target === 'string' ? { connectionString: target } : target),
       max: 4,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,

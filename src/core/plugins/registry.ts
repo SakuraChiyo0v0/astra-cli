@@ -266,8 +266,26 @@ export function signedCapabilities(pin: Installed) {
 }
 
 export function checkPin(pin: Installed, host: string, scan?: {known: SignedIndex|undefined}) {
-  const known = scan ? scan.known : knownIndex()
+  validatePin(pin, host, scan ? scan.known : knownIndex(), Date.now())
+}
+
+// 仅供迁移逐代复核已验签的原始批次。最终启用的包仍须通过最新索引的 checkPin。
+export function checkHistoricalPin(pin: Installed, host: string, original: SignedIndex) {
+  if (original.channel !== 'stable' || original.sequence !== pin.signedAtSequence)
+    integrity('签名批次与原安装记录不符')
+  validatePin(pin, host, original, null)
+}
+
+function validatePin(pin: Installed, host: string, known: SignedIndex | undefined, now: number | null) {
   if (known?.revoked.includes(pin.sha256)) revoked()
+  if (pin.id === 'storage') {
+    const seq = pin.signedAtSequence
+    if (!seq || pluginIssuer('stable', seq) !== PLUGIN_ROOT || known?.channel !== 'stable' ||
+        (now !== null && (Date.parse(known.expiresAt) <= now || Date.parse(known.issuedAt) > now + 300000)))
+      integrity('目录插件需要有效的正式签名索引')
+    // 当前索引可以续期，但不能替先前的预览包背书。
+    if (known.sequence !== seq) historicalRef(pin, cachedStable(seq))
+  }
   if (!pin.signedAtSequence) return
   const ref = historicalRef(pin, known)
   if (!applicable(ref, host))

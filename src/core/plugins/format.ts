@@ -116,6 +116,11 @@ export function validateCommands(name: string, cmds: Descriptors, manifest?: Man
   const isDomain = manifest?.hooks.includes('domain') === true
   if (manifest) {
     validateAssistant(manifest,cmds)
+    const tables = manifest.permissions ?? []
+    if (name === 'storage'
+      ? tables.length !== 3 || !['search','locations','coverage'].every(t=>tables.includes('database.read:storage.'+t))
+      : tables.some(p=>p.startsWith('database.read:storage.')))
+      integrity('目录三张投影只能由独立 storage 插件完整声明')
     if (manifest.id !== name || manifest.dependencies[name] || manifest.optionalDependencies?.[name])
       integrity('清单标识无效或出现自依赖')
     if (manifest.exposes) {

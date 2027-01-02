@@ -1,4 +1,5 @@
-import { permissionKey } from './permissions.ts'
+import { approved, permissionKey } from './permissions.ts'
+import { PLUGIN_ROOT } from './plugin-root.ts'
 import { canRenew, configureTrust, official, personalMode, confirmPlan, stableOrigin } from './personal.ts'
 import { retain, retainedJobs, retainedStatus, validatePrior } from './legacy.ts'
 import { isJobDomain, pendingDomainJobs, protectDomainJobs } from './domain-jobs.ts'
@@ -51,6 +52,8 @@ function dependencyIssue(ref: PluginRef, index: Registry, pins: Map<string, Inst
 }
 
 async function candidate(index: Registry, ref: PluginRef, host: Host, signal: AbortSignal) {
+  if (ref.id === 'storage' && (!official(index) || index.keyId !== PLUGIN_ROOT.keyId))
+    integrity('目录插件只接受当前正式签名源')
   if (!applicable(ref, host.version)) {
     throw new AstraError('PLUGIN_INCOMPATIBLE', ref.id + ' 不支持当前 Astra、Node、平台或 SDK', { exitCode: 3 })
   }
@@ -144,7 +147,7 @@ async function manageOnce(action: string, ctx: CommandContext, host: Host) {
     enabled: p.enabled,
     ...(metadata.get(p.id)?.manifest.permissions ? {
       permissions: metadata.get(p.id)!.manifest.permissions,
-      permissionsApproved: p.enabled && body.permissionApprovals?.[p.id] === permissionKey(p, metadata.get(p.id)!.manifest),
+      permissionsApproved: p.enabled && approved(p,metadata.get(p.id)!.manifest,body.permissionApprovals?.[p.id]),
     } : {}),
     active: p.enabled && !blocked.has(p.id),
     issue: blocked.get(p.id) ?? null,
@@ -359,8 +362,14 @@ async function manageOnce(action: string, ctx: CommandContext, host: Host) {
   for (const pin of result.packages) {
     const manifest = nextMeta.get(pin.id)?.manifest
     if (!manifest?.permissions || !pin.enabled) continue
+    if (pin.id === 'storage' && !changes.has(pin.id) && pin.id !== arg) {
+      const prior = body.permissionApprovals?.[pin.id]
+      if (prior) (result.permissionApprovals ??= {})[pin.id] = prior
+      continue
+    }
     const grant = permissionKey(pin, manifest)
     if (body.permissionApprovals?.[pin.id] !== grant) {
+      if (pin.id === 'storage') needsApproval.push('storage 仅连接独立目录只读目标，批准绑定标识 ' + grant)
       if (!changes.has(pin.id) && pin.id !== arg) throw conflict(pin.id + ' 缺少读取授权，请先单独预览安装')
       needsApproval.push(pin.id + ' 作为本机原生代码运行，仅限文件 owner 读取 PostgreSQL 表（含全部列）：' +
         manifest.permissions.join('、'))

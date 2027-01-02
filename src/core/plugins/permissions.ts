@@ -5,11 +5,27 @@ import { currentIdentity } from '../identity.ts'
 import { hash, type Manifest } from './format.ts'
 import { snapshot, stale, type Installed, type Snapshot } from './state.ts'
 import type { DatabaseReader } from './sdk.ts'
+import { storageReader } from './storage-reader.ts'
+import { checkPin } from './registry.ts'
 
 // 包摘要涵盖入口、清单和命令。跨来源、换包或更改权限语义时不继承审批。
 export function permissionKey(pin: Installed, manifest: Manifest) {
-  return hash(JSON.stringify(['database.read/1', pin.id, pin.version, pin.sha256, pin.files,
+  return boundKey(pin,manifest,pin.id === 'storage' ? storageReader().binding : undefined)
+}
+
+function boundKey(pin: Installed, manifest: Manifest, binding?: string) {
+  const key = hash(JSON.stringify(['database.read/1', pin.id, pin.version, pin.sha256, pin.files,
     Boolean(pin.signedAtSequence), manifest.permissions]))
+  return binding ? hash(key + binding) : key
+}
+
+// 缺失或更换目录配置只停用该插件，不应阻塞其他命令发现。
+export function approved(pin: Installed, manifest: Manifest, grant?: string) {
+  try { return !!grant && grant === permissionKey(pin,manifest) }
+  catch (err) {
+    if (err instanceof AstraError && err.code === 'CONFIG') return false
+    throw err
+  }
 }
 
 const ident = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/)
@@ -99,38 +115,45 @@ export function compileReads(input: unknown, permissions: readonly string[]) {
   })
 }
 
-export function ownerReader(base: Snapshot, pin: Installed, manifest: Manifest, signal: AbortSignal): DatabaseReader {
+export function ownerReader(base: Snapshot, pin: Installed, manifest: Manifest, signal: AbortSignal, host: string): DatabaseReader {
   const allowed = Object.freeze([...(manifest.permissions ?? [])])
-  const grant = permissionKey(pin, manifest)
+  const reader = pin.id === 'storage' ? storageReader() : undefined
+  const grant = boundKey(pin, manifest, reader?.binding)
   function check() {
     signal.throwIfAborted()
     const who = currentIdentity()
     const live = snapshot()
     if (live.generation !== base.generation) stale()
+    if (reader) {
+      checkPin(pin,host)
+      if (storageReader().binding !== reader.binding) stale()
+    }
     if (!allowed.length || who.kind !== 'owner' || who.source !== 'file' ||
         live.body.permissionApprovals?.[pin.id] !== grant ||
         !live.body.packages.some(p => p.id === pin.id && p.enabled && p.sha256 === pin.sha256))
       throw new AstraError('FORBIDDEN', '读取数据需要本机文件 owner 和当前包的明确授权')
   }
   check()
-  return databaseReader(allowed,check,signal)
+  return databaseReader(allowed,check,signal,reader)
 }
 
-function databaseReader(allowed:readonly string[], check:()=>void, signal:AbortSignal): DatabaseReader {
+function databaseReader(allowed:readonly string[], check:()=>void, signal:AbortSignal,
+  reader?: ReturnType<typeof storageReader>): DatabaseReader {
   return Object.freeze({
     async read(input: unknown) {
       check()
       const queries = compileReads(input, allowed)
-      const url = dbUrl()
-      if (!/^postgres(ql)?:\/\//i.test(url))
+      const url = reader ? '' : dbUrl()
+      if (!reader && !/^postgres(ql)?:\/\//i.test(url))
         throw new AstraError('CONFIG', '读取插件数据需要 PostgreSQL', { exitCode: 3 })
       try {
-        const db = await openDatabase(url)
+        const conn = reader ? reader.connect() : (await openDatabase(url)).conn
         try {
-          const output = await db.conn.tx(async tx => {
+          const output = await conn.tx(async tx => {
             await tx.exec('set transaction isolation level repeatable read, read only')
             await tx.exec('set local search_path = pg_catalog')
             await tx.exec("set local statement_timeout = '15s'")
+            await reader?.verify(tx)
             const [clock] = await tx.query<{at: Date}>('select now() as at')
             const tables = new Set(queries.flatMap(q => q.tables))
             for (const name of tables) {
@@ -151,7 +174,7 @@ function databaseReader(allowed:readonly string[], check:()=>void, signal:AbortS
           })
           check()
           return output
-        } finally { await db.conn.close() }
+        } finally { await conn.close() }
       } catch (err) {
         if (err instanceof AstraError && ['FORBIDDEN','PLUGIN_STATE_CHANGED'].includes(err.code)) throw err
         signal.throwIfAborted()

@@ -6,7 +6,7 @@ import { executionNodeId } from '../paths.ts'
 import type { JobBinding } from './binding.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { hash } from './format.ts'
-import { cachedStable, checkHistory, checkPin, knownIndex, type SignedIndex } from './registry.ts'
+import { cachedStable, checkHistoricalPin, checkHistory, checkPin, knownIndex, type SignedIndex } from './registry.ts'
 import { updateHistory, type Snapshot } from './state.ts'
 
 // 初始清单由安装收据绑定。后续只允许连续的正式更新和追加，逐代使用当时的签名索引复验。
@@ -34,7 +34,7 @@ export function updateProof(base: Snapshot, version: string) {
           (body === original && seq !== first)) return
       const known = indexes.get(seq) ?? cachedStable(seq)
       indexes.set(seq, known)
-      checkPin(pin, version, { known })
+      checkHistoricalPin(pin, version, known)
     }
     previous = body
   }
